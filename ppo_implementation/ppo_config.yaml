@@ -1,9 +1,3 @@
-# This project was sourced by https://github.com/carla-simulator/rllib-integration/tree/main 
-# and was modified within the development of the bachelor thesis "End-To-End On-Policy 
-# Reinforcement Learning on a Self-Driving Car in Urban Settings" by Konstantinos Dimitrakopoulos,
-# student of the department of Informatics and Telecommunications, University of Athens
-
-
 # === Settings for Rollout Worker processes ===
 num_workers: 2
 rollout_fragment_length: 16
