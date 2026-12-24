@@ -9,6 +9,12 @@ import carla
 from rllib_integration.base_experiment import BaseExperiment
 from rllib_integration.helper import post_process_image
 
+from ppo_implementation.ppo_reward import RewardV2
+from ppo_implementation.ppo_route import Route
+
+
+GROUND = ("static.sidewalk", "static.road", "static.roadline", "static.ground", "static.terrain")
+
 
 class PPOExperiment(BaseExperiment):
     def __init__(self, config={}):
@@ -21,6 +27,27 @@ class PPOExperiment(BaseExperiment):
         self.last_heading_deviation = 0
         self.last_action = None
 
+        reward = self.config["others"].get("reward", "thesis")
+        if reward not in ("thesis", "v2"):
+            raise ValueError("Unknown reward: {}".format(reward))
+        self.reward_v2 = RewardV2(self.config["others"].get("reward_rules")) if reward == "v2" else None
+        self.use_route = self.config["others"].get("route", False)
+        if self.use_route and self.reward_v2 is None:
+            raise ValueError("A route needs the v2 reward")
+        self.reward_scale = self.config["others"].get("reward_scale", 1.0)
+
+    def update(self, core):
+        """Plans the route at the start of the episode, and then moves along it"""
+        if not self.use_route:
+            return
+        if self.reward_v2.route is None:
+            # From the lane of the start point
+            self.reward_v2.route = Route(core.map, core.start_location)
+            self.reward_v2.route.update(core.hero.get_location())
+            self.reward_v2.route.progress = 0.0
+        else:
+            self.reward_v2.update_route(core)
+
     def reset(self):
         """Called at the beginning and each time the simulation is reset"""
 
@@ -31,6 +58,10 @@ class PPOExperiment(BaseExperiment):
         self.done_time_idle = False
         self.done_falling = False
         self.done_time_episode = False
+        self.done_off_road = False
+        self.reward_terms = {}
+        if self.reward_v2 is not None:
+            self.reward_v2.reset()
 
         # hero variables
         self.last_location = None
@@ -67,11 +98,8 @@ class PPOExperiment(BaseExperiment):
         return image_space
 
     def get_actions(self):
-        return Box(
-                low=np.array([0.0,-1.0,0.0]), 
-                high=np.array([1.0,1.0,1.0]), 
-                dtype=float
-            )
+        return self.get_action_space()
+
     def compute_action(self, action):
         """Given the action, returns a carla.VehicleControl() which will be applied to the hero"""
 
@@ -125,6 +153,9 @@ class PPOExperiment(BaseExperiment):
 
         #identify collision if any
         self.collision = "collision" in sensor_data.keys()
+        if self.collision and self.reward_v2 is not None and self.reward_v2.rules["lane"]:
+            # The way back to the lane can go over a kerb, which is not an accident
+            self.collision = sensor_data["collision"][1][0].type_id not in GROUND
 
         return images, {}
 
@@ -137,7 +168,7 @@ class PPOExperiment(BaseExperiment):
         """Returns whether or not the experiment has to end"""
         hero = core.hero
         self.done_time_idle = self.max_time_idle < self.time_idle
-        if self.get_speed(hero) > 1.0:
+        if self.get_speed(hero) > 1.0 or (self.reward_v2 is not None and self.reward_v2.is_waiting()):
             self.time_idle = 0
         else:
             self.time_idle += 1
@@ -145,11 +176,38 @@ class PPOExperiment(BaseExperiment):
         self.done_time_episode = self.max_time_episode < self.time_episode
         self.done_falling = hero.get_location().z < -0.5
 
-        #done if car is idle, collided, fell through graphics or reached max episode time
-        return self.done_time_idle or self.done_falling or self.done_time_episode or self.collision
+        if self.reward_v2 is not None:
+            self.done_off_road = self.reward_v2.is_off_road(core)
+
+        #done if car is idle, collided, fell through graphics, left the road (only v2) or reached max episode time
+        return self.is_failure() or self.done_time_episode
+
+    def is_failure(self):
+        return self.done_time_idle or self.done_falling or self.done_off_road or self.collision
+
+    def is_truncated(self):
+        """With the v2 reward, reaching the time limit is not an ending that the agent caused"""
+        return (self.reward_v2 is not None and self.reward_v2.rules["endings"]
+                and self.done_time_episode and not self.is_failure())
+
+    def compute_reward_v2(self, core):
+        self.last_velocity = self.get_speed(core.hero)
+        steer = self.last_action.steer if self.last_action is not None else 0
+        self.reward_terms, angle = self.reward_v2.compute(
+            core, self.last_velocity, steer, collision=self.collision, off_road=self.done_off_road,
+            idle=self.done_time_idle, falling=self.done_falling,
+            time_limit=self.done_time_episode)
+        self.last_heading_deviation = 0 if angle is None else abs(angle)
+
+        for name in ("collision", "done_off_road", "done_time_idle", "done_falling", "done_time_episode"):
+            if getattr(self, name):
+                print("Episode end: " + name)
+        return self.reward_scale * sum(self.reward_terms.values())
 
     def compute_reward(self, observation, core):
         """Computes the reward"""
+        if self.reward_v2 is not None:
+            return self.compute_reward_v2(core)
 
         max_speed = 20
         max_reactive_distance = 6
@@ -189,7 +247,6 @@ class PPOExperiment(BaseExperiment):
                     z=hero_location.z
                 )
                     
-        world = core.world
         hero = core.hero
         map_ = core.map
 
@@ -274,9 +331,11 @@ class PPOExperiment(BaseExperiment):
                 reaction_distance = compute_distance(front_traffic_lights.get_location(), hero_location)
 
             #Nearest vehicle in fov
-            for veh in world.get_actors().filter("vehicle.*"):
-                distance_a = compute_distance(veh.get_location(),hero_location)
-                distance_b = compute_distance(veh.get_location(),get_target_distance())
+            target_location = get_target_distance()
+            for veh in core.npc_vehicles: # without the hero, which is always at distance 0
+                veh_location = veh.get_location()
+                distance_a = compute_distance(veh_location, hero_location)
+                distance_b = compute_distance(veh_location, target_location)
                 if distance_a<max_reactive_distance and distance_b<max_reactive_distance:
                     reaction_distance = min((reaction_distance,distance_a))
             

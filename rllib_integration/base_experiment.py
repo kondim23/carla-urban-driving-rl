@@ -40,6 +40,14 @@ class BaseExperiment(object):
         """Called at the beginning and each time the simulation is reset"""
         pass
 
+    def update(self, core):
+        """Called after each tick, before the observation"""
+        pass
+
+    def is_truncated(self):
+        """Returns whether the episode only ended because of its time limit"""
+        return False
+
     def get_action_space(self):
         """Returns the action space"""
         raise NotImplementedError

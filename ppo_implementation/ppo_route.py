@@ -1,0 +1,147 @@
+#!/usr/bin/env python
+
+"""A random route for one episode: which lane to follow and where to turn"""
+
+import math
+import random
+
+import numpy as np
+
+import carla
+
+COMMANDS = ("follow", "left", "right", "straight")
+LENGTH_AHEAD = 60  # m of route that are always planned in front of the car
+COMMAND_DISTANCE = 20  # m before a junction where the network gets the direction
+TURN_ANGLE = 30  # degrees
+
+
+def flat(vector):
+    return np.array([vector.x, vector.y])
+
+
+def project(path, points):
+    """
+    Position of points [n, 2] relative to a path [m, 2]: the distance along the path and the
+    sideways distance to it. Both ends of the path are extended.
+    """
+    start, step = path[:-1], np.diff(path, axis=0)
+    length = np.linalg.norm(step, axis=1)
+    direction = step / length[:, None]
+    before = np.concatenate([[0.0], np.cumsum(length)[:-1]])
+
+    offset = points[:, None, :] - start[None, :, :]
+    along = np.einsum("nmk,mk->nm", offset, direction)
+    low, high = np.zeros(len(length)), length.copy()
+    low[0], high[-1] = -np.inf, np.inf
+    clipped = np.clip(along, low, high)
+    distance = np.linalg.norm(offset - clipped[:, :, None] * direction[None, :, :], axis=2)
+    nearest = distance.argmin(axis=1)
+    rows = np.arange(len(points))
+    nearest_direction, nearest_offset = direction[nearest], offset[rows, nearest]
+    side = nearest_direction[:, 0] * nearest_offset[:, 1] - nearest_direction[:, 1] * nearest_offset[:, 0]
+    return before[nearest] + clipped[rows, nearest], np.copysign(distance[rows, nearest], side)
+
+
+def get_command(yaw_before, yaw_after):
+    """Direction of a junction, from the heading before and after it (degrees, right is positive)"""
+    turn = (yaw_after - yaw_before + 180) % 360 - 180
+    if abs(turn) < TURN_ANGLE:
+        return "straight"
+    return "right" if turn > 0 else "left"
+
+
+class Route:
+    """Points of about 1 m, planned while the car drives"""
+
+    def __init__(self, map_, location):
+        self.last = map_.get_waypoint(location, lane_type=carla.LaneType.Driving)
+        self.points = [flat(self.last.transform.location)]
+        self.directions = [self.unit(self.last)]
+        self.widths = [self.last.lane_width]
+        self.commands = ["follow"]
+        self.is_complete = False  # True when the road ends
+        self.index = 0  # last point that the car passed
+        self.rest = 0.0  # m from that point
+        self.progress = 0.0  # m since the last update
+        self.side = 0.0  # m from the centre of the lane
+        self.extend()
+        self.update(location)
+        self.progress = 0.0
+
+    @staticmethod
+    def unit(waypoint):
+        direction = flat(waypoint.transform.get_forward_vector())
+        return direction / np.linalg.norm(direction)
+
+    def add(self, waypoint, command="follow"):
+        point = flat(waypoint.transform.location)
+        if np.linalg.norm(point - self.points[-1]) > 0.05:
+            self.points.append(point)
+            self.directions.append(self.unit(waypoint))
+            self.widths.append(waypoint.lane_width)
+            self.commands.append(command)
+        self.last = waypoint
+
+    def extend(self):
+        while not self.is_complete and len(self.points) - self.index < LENGTH_AHEAD:
+            options = self.last.next(1.0)
+            if not options:
+                self.is_complete = True
+                break
+            following = random.choice(options)
+            if not following.is_junction or self.last.is_junction:
+                self.add(following)
+                continue
+
+            # Plan the whole junction at once, because its direction is only known at its end
+            before, junction = self.last, [following]
+            while junction[-1].is_junction and len(junction) < 200:
+                options = junction[-1].next(1.0)
+                if not options:
+                    self.is_complete = True
+                    break
+                junction.append(options[0])
+            command = get_command(before.transform.rotation.yaw, junction[-1].transform.rotation.yaw)
+
+            for i in range(max(0, len(self.commands) - COMMAND_DISTANCE), len(self.commands)):
+                if self.commands[i] == "follow":
+                    self.commands[i] = command
+            for waypoint in junction[:-1]:
+                self.add(waypoint, command)
+            self.add(junction[-1])
+
+    def update(self, location):
+        """Moves along the route with the car. Only looks near the last position"""
+        first = max(0, self.index - 3)
+        path = np.array(self.points[first:self.index + 12])
+        if len(path) < 2:
+            self.progress = 0.0
+            return
+        along, side = project(path, flat(location)[None])
+        lengths = np.concatenate([[0.0], np.cumsum(np.linalg.norm(np.diff(path, axis=0), axis=1))])
+        self.progress = float(along[0] - lengths[self.index - first] - self.rest)
+        self.side = float(side[0])
+
+        nearest = int(np.clip(np.searchsorted(lengths, along[0], side="right") - 1, 0, len(path) - 1))
+        self.index = first + nearest
+        self.rest = float(along[0] - lengths[nearest])
+        self.extend()
+
+    def get_direction(self):
+        return self.directions[self.index]
+
+    def get_width(self):
+        return self.widths[self.index]
+
+    def get_command_vector(self):
+        """The current direction as numbers: one value for each of COMMANDS"""
+        vector = np.zeros(len(COMMANDS), dtype=np.float32)
+        vector[COMMANDS.index(self.commands[self.index])] = 1.0
+        return vector
+
+    def get_path(self, length):
+        """Points from the car on, for the next meters"""
+        path = np.array(self.points[self.index:self.index + int(length) + 2])
+        if len(path) < 2:
+            path = np.array([path[0], path[0] + self.get_direction()])
+        return path

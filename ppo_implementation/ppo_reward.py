@@ -1,0 +1,287 @@
+#!/usr/bin/env python
+
+"""The v2 reward. The thesis reward is in ppo_experiment.py.
+
+Choose it with 'reward: "v2"' in the 'others' section of the experiment settings. Its rules can be
+switched off in 'reward_rules', to measure how much each one helps:
+
+  endings    the same penalty for each bad ending, no bonus at the time limit and no reward for speeding up
+  obstacles  slow down only for vehicles on the path of the car, and for red or yellow lights
+  lane       stay near the centre of the lane, and come back to it in time after leaving it
+
+Without any of them, the reward is the same as in the thesis.
+"""
+
+import math
+
+import numpy as np
+
+import carla
+
+from ppo_implementation.ppo_route import Route, flat, project
+
+DRIVABLE = carla.LaneType.Driving | carla.LaneType.Parking
+
+MAX_SPEED = 20.0  # km/h, on a free road
+LOOK_AHEAD = 20.0  # m
+STOP_GAP = 2.0  # m, free space that should be left to an obstacle or a stop line
+BRAKING = 3.0  # m/s2, comfortable braking
+CORRIDOR_MARGIN = 0.3  # m, added on each side of the car
+RECOVERY_STEPS = 200  # 10 seconds to come back to the lane
+STEADY_STEPS = 20  # 1 second in the lane, then the time starts again
+MISSED_TURN_PENALTY = -10.0
+GAMMA = 0.99  # the discount of the training
+MAX_OUTSIDE = 8.0  # m from the lane, or from the route: too far to come back
+OFF_ROUTE_LANES = 1.5  # lane widths. A wrong turn, or driving in another lane
+JUNCTION_TOLERANCE = 1.5  # m. The lanes inside a junction do not cover its whole surface
+END_PENALTY = -100.0  # large, so that a quick crash does not pay off
+
+
+def target_speed(gap):
+    """Speed (km/h) from which the car can still stop STOP_GAP meters before an obstacle"""
+    return min(MAX_SPEED, 3.6 * math.sqrt(2 * BRAKING * max(0.0, gap - STOP_GAP)))
+
+
+RULES = ("endings", "obstacles", "lane")
+
+
+class RewardV2:
+    """Computes each part of the reward separately"""
+
+    def __init__(self, rules=None):
+        rules = rules or {}
+        unknown = set(rules) - set(RULES)
+        if unknown:
+            raise ValueError("Unknown reward rules: {}".format(sorted(unknown)))
+        self.rules = {name: rules.get(name, True) for name in RULES}
+        self.stop_lines = None
+
+    def reset(self):
+        self.last_location = None
+        self.last_speed = 0.0
+        self.outside = None  # m outside the lanes
+        self.returned = 0.0  # m closer to the lane than in the last step
+        self.outside_steps = 0
+        self.steady_steps = 0
+        self.missed_turn = False
+        self.route = None  # optional, see ppo_route.py
+        self.target = MAX_SPEED
+
+    def is_waiting(self):
+        """Whether the car has to stand still, at a red light or behind a vehicle"""
+        return self.target < 1.0
+
+    def get_outside_distance(self, core):
+        """Meters outside the lanes, or too far from the route. 0 where the car is allowed to drive"""
+        location = core.hero.get_location()
+        waypoint = core.map.get_waypoint(location, lane_type=DRIVABLE)
+        if waypoint is None:
+            return math.inf
+        distance = float(np.linalg.norm(flat(location) - flat(waypoint.transform.location)))
+        outside = distance - waypoint.lane_width / 2 - (JUNCTION_TOLERANCE if waypoint.is_junction else 0)
+        if self.route is not None:
+            outside = max(outside, abs(self.route.side) - OFF_ROUTE_LANES * self.route.get_width())
+        return max(0.0, outside)
+
+    def update_route(self, core):
+        """Moves along the route. After a missed turn, it plans a new one from the lane of the car"""
+        location = core.hero.get_location()
+        self.route.update(location)
+        self.missed_turn = False
+        if abs(self.route.side) <= OFF_ROUTE_LANES * self.route.get_width():
+            return
+        waypoint = core.map.get_waypoint(location, project_to_road=False, lane_type=carla.LaneType.Driving)
+        heading = flat(core.hero.get_transform().get_forward_vector())
+        if waypoint is not None and np.dot(heading, flat(waypoint.transform.get_forward_vector())) > 0.5:
+            self.route = Route(core.map, location)
+            self.missed_turn = True
+
+    def is_off_road(self, core):
+        """
+        Call it once per step. Outside the lanes, or off the route, the car gets time to come back:
+        the episode only ends after RECOVERY_STEPS outside, or very far away. The time starts again
+        when the car has been back for STEADY_STEPS.
+        """
+        if not self.rules["lane"]:
+            return False
+        last, self.outside = self.outside, self.get_outside_distance(core)
+        # Potential-based: leaving and coming back earns nothing in total
+        self.returned = 0.0 if last is None or math.isinf(last + self.outside) else last - GAMMA * self.outside
+        if self.outside == 0:
+            self.steady_steps += 1
+            if self.steady_steps >= STEADY_STEPS:
+                self.outside_steps = 0
+            return False
+        self.steady_steps = 0
+        self.outside_steps += 1
+        return self.outside > MAX_OUTSIDE or self.outside_steps >= RECOVERY_STEPS
+
+    @staticmethod
+    def get_path(location, heading, waypoint):
+        """
+        Points in front of the car: along its lane until the next junction, and then straight on.
+        Inside a junction, off the lanes or in the wrong direction: straight along its heading.
+        """
+        position = flat(location)
+        if (waypoint is None or waypoint.is_junction
+                or np.dot(heading, flat(waypoint.transform.get_forward_vector())) < 0):
+            return np.array([position, position + LOOK_AHEAD * heading])
+
+        points = [flat(waypoint.transform.location)]
+        for _ in range(int(LOOK_AHEAD)):
+            following = waypoint.next(1.0)
+            if not following or following[0].is_junction:
+                break
+            waypoint = following[0]
+            points.append(flat(waypoint.transform.location))
+        direction = flat(waypoint.transform.get_forward_vector())
+        points.append(points[-1] + LOOK_AHEAD * direction / np.linalg.norm(direction))
+        return np.array(points)
+
+    def get_vehicle_gap(self, core, path):
+        """Free space in front of the car until the nearest vehicle on its path"""
+        hero = core.hero
+        position = flat(hero.get_location())
+        half_width = hero.bounding_box.extent.y + CORRIDOR_MARGIN
+        start = project(path, position[None])[0][0]
+        gap = math.inf
+
+        for vehicle in core.npc_vehicles:
+            location = flat(vehicle.get_location())
+            extent = vehicle.bounding_box.extent
+            if np.linalg.norm(location - position) > LOOK_AHEAD + 2 * extent.x:
+                continue
+            transform = vehicle.get_transform()
+            forward, right = flat(transform.get_forward_vector()), flat(transform.get_right_vector())
+            corners = np.array([location + i * extent.x * forward + j * extent.y * right
+                                for i in (-1, 1) for j in (-1, 1)] + [location])
+            along, side = project(path, corners)
+            if along[-1] <= start or side.min() > half_width or side.max() < -half_width:
+                continue
+            gap = min(gap, max(0.0, along.min() - start - hero.bounding_box.extent.x))
+        return gap
+
+    def get_light(self, core, path):
+        """State of the next traffic light on the path, and the free space until its stop line"""
+        if self.stop_lines is None:
+            lights = core.world.get_actors().filter("traffic.traffic_light*")
+            lines = [(light, stop.transform) for light in lights for stop in light.get_stop_waypoints()]
+            self.stop_lights = [light for light, _ in lines]
+            self.stop_lines = np.array([flat(t.location) for _, t in lines]).reshape(-1, 2)
+            self.stop_directions = np.array([flat(t.get_forward_vector()) for _, t in lines]).reshape(-1, 2)
+
+        hero = core.hero
+        position, transform = flat(hero.get_location()), hero.get_transform()
+        near = np.flatnonzero(
+            (np.linalg.norm(self.stop_lines - position, axis=1) < LOOK_AHEAD + 5)
+            & (self.stop_directions @ flat(transform.get_forward_vector()) > 0.5))
+        if len(near) == 0:
+            return None, math.inf
+
+        start = project(path, position[None])[0][0]
+        along, side = project(path, self.stop_lines[near])
+        state, gap = None, math.inf
+        for index, distance, offset in zip(near, along - start, side):
+            space = max(0.0, distance - hero.bounding_box.extent.x)
+            if distance > 0 and abs(offset) < 1.5 and space < gap:
+                state, gap = self.stop_lights[index].get_state(), space
+        return state, gap
+
+    def get_red_light_gap(self, core, path):
+        """Free space until the stop line of a red or yellow light. Green lights do not count"""
+        state, gap = self.get_light(core, path)
+        if state in (carla.TrafficLightState.Red, carla.TrafficLightState.Yellow):
+            return gap
+        return math.inf
+
+    @staticmethod
+    def get_thesis_target(core, location, heading):
+        """Target speed of the thesis: any vehicle or traffic light within 6 m in front counts"""
+        position = flat(location)
+        ahead = position + 6 * heading
+        nearest = math.inf
+        light = core.hero.get_traffic_light()
+        if light is not None:
+            nearest = float(np.linalg.norm(flat(light.get_location()) - position))
+        for vehicle in core.npc_vehicles:
+            other = flat(vehicle.get_location())
+            distance = float(np.linalg.norm(other - position))
+            if distance < 6 and np.linalg.norm(other - ahead) < 6:
+                nearest = min(nearest, distance)
+        if nearest > 6:
+            return MAX_SPEED
+        return 0.0 if nearest < 1 else 4 * nearest - 4
+
+    def get_end_reward(self, collision, off_road, idle, falling, time_limit):
+        if self.rules["endings"]:
+            return END_PENALTY if collision or off_road or idle or falling else 0.0
+        return float(100 * time_limit - 100 * collision - 100 * off_road - 100 * idle - 40 * falling)
+
+    def compute(self, core, speed, steer, collision, off_road, idle, falling, time_limit=False):
+        """Returns the parts of the reward and the angle to the lane (None inside a junction)"""
+        hero = core.hero
+        location = hero.get_location()
+        heading = flat(hero.get_transform().get_forward_vector())
+        flat_heading = heading  # not normalized: a little shorter than 1 on a slope. For the thesis rules
+        heading = heading / np.linalg.norm(heading)
+        if self.rules["lane"]:
+            waypoint = core.map.get_waypoint(location, project_to_road=False, lane_type=DRIVABLE)
+        else:
+            # The thesis rule: the nearest lane of any type has to be a driving or parking lane
+            waypoint = core.map.get_waypoint(location, project_to_road=False, lane_type=carla.LaneType.Any)
+            if waypoint is not None and waypoint.lane_type not in (carla.LaneType.Driving, carla.LaneType.Parking):
+                waypoint = None
+
+        terms = dict.fromkeys(
+            ("distance", "speed", "heading", "wrong_way", "steering", "lane_centre", "outside",
+             "returning", "missed_turn", "speed_change", "end"), 0.0)
+        if self.route is not None:
+            terms["distance"] = self.route.progress
+        elif self.last_location is not None:
+            terms["distance"] = float(np.linalg.norm(flat(location) - self.last_location))
+        self.last_location = flat(location)
+
+        if not self.rules["endings"] and speed < MAX_SPEED:
+            terms["speed_change"] = 0.05 * (speed - self.last_speed)
+        self.last_speed = speed
+
+        path = (self.get_path(location, heading, waypoint) if self.route is None
+                else self.route.get_path(LOOK_AHEAD))
+        if self.rules["obstacles"]:
+            gap = min(self.get_vehicle_gap(core, path), self.get_red_light_gap(core, path))
+            self.target = target_speed(gap)
+        else:
+            self.target = self.get_thesis_target(core, location, flat_heading)
+
+        angle = None
+        terms["returning"] = self.returned
+        terms["missed_turn"] = MISSED_TURN_PENALTY if self.missed_turn else 0.0
+        is_outside = bool(self.outside)
+        if is_outside:
+            terms["outside"] = -0.5 - 0.1 * min(self.outside, MAX_OUTSIDE)
+            terms["distance"] = 0.0
+        elif waypoint is None:
+            terms["outside"] = -0.5
+        if waypoint is not None:
+            if not is_outside:
+                terms["speed"] = 1 - abs(speed - self.target) / MAX_SPEED
+            if self.route is not None or not waypoint.is_junction:
+                if self.route is not None:
+                    lane, sideways, width = self.route.get_direction(), abs(self.route.side), self.route.get_width()
+                else:
+                    lane = flat(waypoint.transform.get_forward_vector())
+                    lane = lane / np.linalg.norm(lane)
+                    offset = flat(location) - flat(waypoint.transform.location)
+                    sideways = abs(lane[0] * offset[1] - lane[1] * offset[0])
+                    width = waypoint.lane_width
+                angle = -math.atan2(heading[0] * lane[1] - heading[1] * lane[0], np.dot(heading, lane))
+                terms["heading"] = -abs(angle) / math.pi
+                if np.dot(heading, lane) < 0:
+                    terms["wrong_way"] = -0.5
+                elif abs(math.sin(angle)) > 0.4 and steer * math.sin(angle) >= 0:
+                    terms["steering"] = -0.05
+                if self.rules["lane"]:
+                    terms["lane_centre"] = -min(1.0, sideways / (width / 2))
+
+        terms["end"] = self.get_end_reward(collision, off_road, idle, falling, time_limit)
+        return terms, angle

@@ -1,0 +1,19 @@
+# Local settings with the v2 reward (ppo_reward.py)
+base: "ppo_config_local.yaml"
+
+env_runners:  # episodes of 60 seconds do not fit in the memory of a small GPU: update after each 400 steps
+  batch_mode: "truncate_episodes"
+  rollout_fragment_length: 400
+
+training:
+  train_batch_size_per_learner: 400  # 20 seconds of driving
+  num_epochs: 10
+
+env_config:
+  experiment:
+    others:
+      reward: "v2"  # "thesis" or "v2"
+      reward_scale: 0.05  # keeps the values small, so that the value loss stays in a normal range
+      route: True  # random route: the reward pays for progress
+      max_time_idle: 100  # 5 seconds. Waiting at a red light or behind a vehicle does not count
+      max_time_episode: 1200  # 60 seconds, about 330 m at 20 km/h

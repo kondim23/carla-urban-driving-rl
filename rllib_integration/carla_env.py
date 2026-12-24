@@ -32,6 +32,7 @@ class CarlaEnv(gym.Env):
 
         # Tick once and get the observations
         sensor_data = self.core.tick(None)
+        self.experiment.update(self.core)
         observation, info = self.experiment.get_observation(sensor_data)
 
         return observation, info
@@ -42,11 +43,13 @@ class CarlaEnv(gym.Env):
         control = self.experiment.compute_action(action)
         sensor_data = self.core.tick(control)
 
+        self.experiment.update(self.core)
         observation, info = self.experiment.get_observation(sensor_data)
         done = self.experiment.get_done_status(observation, self.core)
         reward = self.experiment.compute_reward(observation, self.core)
 
-        # Every end of an episode counts as terminated, also the time limit, as in the thesis
-        terminated, truncated = done, False
+        # With the thesis reward, every end of an episode counts as terminated, also the time limit
+        truncated = done and self.experiment.is_truncated()
+        terminated = done and not truncated
 
         return observation, reward, terminated, truncated, info

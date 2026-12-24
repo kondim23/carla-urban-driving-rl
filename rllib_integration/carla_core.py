@@ -77,6 +77,7 @@ class CarlaCore:
         self.map = None
         self.hero = None
         self.spectator = None
+        self.npc_vehicles = []
         self.dynamic_weather = False
         self.elapsed_time = 0.0
         self.speed_factor = 1.0
@@ -275,6 +276,7 @@ class CarlaCore:
         random.shuffle(spawn_points)
         for i in range(0,len(spawn_points)):
             next_spawn_point = spawn_points[i % len(spawn_points)]
+            self.start_location = next_spawn_point.location
             self.hero = self.world.try_spawn_actor(self.hero_blueprints, next_spawn_point)
             if self.hero is not None:
                 print("Hero spawned!")
@@ -377,6 +379,7 @@ class CarlaCore:
 
         self.world.tick()
         self.actors = self.world.get_actors(vehicles_id_list + walkers_id_list + controllers_id_list)
+        self.npc_vehicles = list(self.world.get_actors(vehicles_id_list)) if vehicles_id_list else []
 
     def tick(self, control):
         """Performs one tick of the simulation, moving all actors, and getting the sensor data"""
