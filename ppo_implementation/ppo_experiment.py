@@ -28,6 +28,10 @@ class PPOExperiment(BaseExperiment):
         self.last_heading_deviation = 0
         self.last_action = None
 
+        self.pedals = self.config["others"].get("pedals", "thesis")
+        if self.pedals not in ("thesis", "single"):
+            raise ValueError("Unknown pedals: {}".format(self.pedals))
+
         reward = self.config["others"].get("reward", "thesis")
         if reward not in ("thesis", "v2"):
             raise ValueError("Unknown reward: {}".format(reward))
@@ -50,7 +54,7 @@ class PPOExperiment(BaseExperiment):
         if not self.use_route:
             return
         if self.reward_v2.route is None:
-            # From the lane of the start point
+            # From the lane of the start point, also when the car starts next to it
             self.reward_v2.route = Route(core.map, core.start_location)
             self.reward_v2.route.update(core.hero.get_location())
             self.reward_v2.route.progress = 0.0
@@ -86,6 +90,9 @@ class PPOExperiment(BaseExperiment):
 
     def get_action_space(self):
         """Returns the action space, in this case, a continuous space"""
+        if self.pedals == "single":
+            # Pedal from full brake [-1.0] to full throttle [1.0], and steering [-1.0,1.0]
+            return Box(low=-1.0, high=1.0, shape=(2,), dtype=float)
         return Box(
                 low=np.array([0.0,-1.0,0.0]), 
                 high=np.array([1.0,1.0,1.0]), 
@@ -123,6 +130,8 @@ class PPOExperiment(BaseExperiment):
 
         control = carla.VehicleControl()
         action = [float(value) for value in action] #carla only accepts python floats
+        if self.pedals == "single":
+            action = [max(0.0, action[0]), action[1], max(0.0, -action[0])]
         control.throttle = action[0] if action[0]>action[2] else 0 #restrict concurrent throttle and brake
         control.steer = action[1]
         control.brake = action[2] if action[0]<=action[2] else 0 #restrict concurrent throttle and brake

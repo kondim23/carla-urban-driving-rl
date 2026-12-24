@@ -1,6 +1,6 @@
 #!/usr/bin/env python
 
-"""Checks the inputs of the network. It does not need the simulator.
+"""Checks how actions become throttle, brake and steering. It does not need the simulator.
 
 Use:  python -m unittest tests.test_actions
 """
@@ -14,6 +14,25 @@ from gymnasium.spaces import Box
 
 from ppo_implementation.ppo_experiment import PPOExperiment
 from ppo_implementation.ppo_model import PPOModel, split_classes
+
+
+def control(pedals, action):
+    others = {"framestack": 4, "max_time_idle": 600, "max_time_episode": 6400, "pedals": pedals}
+    experiment = PPOExperiment({"others": others})
+    assert experiment.get_action_space().shape == (len(action),)
+    result = experiment.compute_action(action)
+    return [round(value, 5) for value in (result.throttle, result.steer, result.brake)]
+
+
+class TestActions(unittest.TestCase):
+    def test_thesis(self):
+        self.assertEqual(control("thesis", [0.6, 0.2, 0.3]), [0.6, 0.2, 0])
+        self.assertEqual(control("thesis", [0.3, 0.2, 0.6]), [0, 0.2, 0.6])
+
+    def test_single(self):
+        self.assertEqual(control("single", [0.6, 0.2]), [0.6, 0.2, 0])
+        self.assertEqual(control("single", [-0.6, -0.2]), [0, -0.2, 0.6])
+        self.assertEqual(control("single", [0, 0]), [0, 0, 0])
 
 
 class TestCameras(unittest.TestCase):

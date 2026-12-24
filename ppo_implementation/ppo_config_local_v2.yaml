@@ -20,6 +20,7 @@ model:
     [128, [5, 5], 2],
     [512, [5, 5], 1],
   ]
+  initial_pedal: 0.75  # start value of the pedal. Without it, random braking keeps the car parked
 
 env_config:
   experiment:
@@ -31,9 +32,16 @@ env_config:
           transform: "0.6,-0.95,1.0,0,-15.0,-90.0"  # door mirror, a little down: shows the lane lines
         cam_sem_seg_right:
           transform: "0.6,0.95,1.0,0,-15.0,90.0"
+      random_start:  # a part of the starts is next to the lane or badly turned, to learn to come back
+        probability: 0.5
+        max_side: 3.0  # m
+        max_angle: 60.0  # degrees
+        max_speed: 15.0  # km/h, for the starts that are already rolling
+        grow_episodes: 100  # the errors start small and reach these limits after so many episodes
     others:
       reward: "v2"  # "thesis" or "v2"
       reward_scale: 0.05  # keeps the values small, so that the value loss stays in a normal range
+      pedals: "single"  # "thesis": throttle and brake apart. "single": one value for both
       route: True  # random route: the network gets the next direction, the reward pays for progress
       light_input: True  # the network also gets the next traffic light: state and distance
       speed_input: True  # the network also gets the speed of the car

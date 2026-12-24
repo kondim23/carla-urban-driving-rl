@@ -118,10 +118,16 @@ class PPOModel(TorchRLModule, InferenceOnlyAPI, ValueFunctionAPI):
             num_extra = sum(self.observation_space[name].shape[0] for name in self.extra_inputs)
             self.policy_net = CommandNetwork(obs_shape, conv_filters, num_extra, 2 * num_actions)
             self.value_net = CommandNetwork(obs_shape, conv_filters, num_extra, 1)
+            output = self.policy_net.output
         else:
             obs_shape = self.get_input_shape(self.observation_space.shape)
             self.policy_net = build_network(obs_shape, conv_filters, 2 * num_actions)
             self.value_net = build_network(obs_shape, conv_filters, 1)
+            output = self.policy_net[-2]
+
+        # Optional start value of the first action (throttle, or the single pedal). Training can change it
+        with torch.no_grad():
+            output.bias[0] += self.model_config.get("initial_pedal", 0.0)
 
     def get_non_inference_attributes(self):
         return ["value_net"]

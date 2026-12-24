@@ -11,6 +11,7 @@ from types import SimpleNamespace
 import carla
 import numpy as np
 
+from rllib_integration.carla_core import CarlaCore
 from ppo_implementation.ppo_reward import RewardV2, target_speed
 from ppo_implementation.ppo_route import project
 
@@ -200,6 +201,16 @@ class TestRewardV2(unittest.TestCase):
         self.assertGreater(total(lane), total(weave))
         self.assertGreater(total(fast), total(slow))
         self.assertGreater(total(slow), total(np.full(200, 4.0)))
+
+    def test_shifted_start(self):
+        settings = {"max_side": 3.0, "max_angle": 60.0}
+        start = carla.Transform(carla.Location(x=5, y=2, z=0.5), carla.Rotation(yaw=90))
+        for size in (0.3, 1.0):
+            shifted = [CarlaCore.shift_start(start, settings, size) for _ in range(500)]
+            sides = [5 - t.location.x for t in shifted]
+            angles = [t.rotation.yaw - 90 for t in shifted]
+            self.assertTrue(2.5 * size < max(map(abs, sides)) <= 3 * size + 1e-5)
+            self.assertTrue(50 * size < max(map(abs, angles)) <= 60 * size + 1e-5)
 
     def test_endings(self):
         for name in ("collision", "off_road", "idle", "falling"):

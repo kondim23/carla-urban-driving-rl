@@ -57,6 +57,12 @@ def load_network(checkpoint, settings):
         COMPONENT_RL_MODULE, DEFAULT_POLICY_ID))
 
     experiment = PPOExperiment(settings["env_config"]["experiment"])
+    if network.action_space != experiment.get_action_space():
+        raise ValueError(
+            "This checkpoint was trained with other pedals: {} actions, but the current settings use {}. "
+            "Check 'pedals' in the settings.".format(
+                network.action_space.shape[0], experiment.get_action_space().shape[0]))
+
     expected = experiment.get_observation_space()
     if network.observation_space != expected:
         raise ValueError(

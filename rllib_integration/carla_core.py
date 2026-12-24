@@ -1,5 +1,6 @@
 #!/usr/bin/env python
 
+import math
 import os
 import random
 import signal
@@ -78,6 +79,7 @@ class CarlaCore:
         self.hero = None
         self.spectator = None
         self.npc_vehicles = []
+        self.num_starts = 0
         self.dynamic_weather = False
         self.elapsed_time = 0.0
         self.speed_factor = 1.0
@@ -231,6 +233,57 @@ class CarlaCore:
         )
 
 
+    @staticmethod
+    def shift_start(transform, settings, size=1.0):
+        """Moves a start point sideways and turns it. 'size', from 0 to 1, limits both"""
+        side = random.uniform(-1, 1) * settings["max_side"] * size
+        angle = random.uniform(-1, 1) * settings["max_angle"] * size
+        right = transform.get_right_vector()
+        location = transform.location + carla.Location(right.x * side, right.y * side, 0.2)
+        rotation = carla.Rotation(
+            transform.rotation.pitch, transform.rotation.yaw + angle, transform.rotation.roll)
+        return carla.Transform(location, rotation)
+
+    def has_space(self, transform, start):
+        """Whether the ground is as high as at the start point, and the way back to the lane is free"""
+        ground = self.world.ground_projection(transform.location + carla.Location(z=1.0), 5.0)
+        lane = self.world.ground_projection(start.location + carla.Location(z=1.0), 5.0)
+        if ground is None or lane is None or abs(ground.location.z - lane.location.z) > 0.3:
+            return False
+        eye = ground.location + carla.Location(z=0.8)
+        forward = start.get_forward_vector()
+        for target in (eye + 7 * transform.get_forward_vector(),
+                       lane.location + carla.Location(forward.x * 10, forward.y * 10, 0.8)):
+            way = target - eye
+            length = math.sqrt(way.x ** 2 + way.y ** 2 + way.z ** 2)
+            direction = carla.Vector3D(way.x / length, way.y / length, way.z / length)
+            if self.world.project_point(eye, direction, length) is not None:
+                return False
+        return True
+
+    def spawn_hero(self, start, settings):
+        """
+        Spawns the car at the start point. With 'random_start', a part of the starts is next to the lane
+        or badly turned, so that the agent learns to come back. The errors grow with the episodes.
+        """
+        self.start_location = start.location
+        self.is_shifted_start = False
+        if settings:
+            self.num_starts += 1
+            if random.random() < settings["probability"]:
+                size = min(1.0, 0.3 + 0.7 * self.num_starts / settings["grow_episodes"])
+                for _ in range(5):
+                    shifted = self.shift_start(start, settings, size)
+                    if self.has_space(shifted, start):
+                        hero = self.world.try_spawn_actor(self.hero_blueprints, shifted)
+                        if hero is not None:
+                            self.is_shifted_start = True
+                            if random.random() < 0.3:
+                                speed = random.uniform(0, settings["max_speed"]) * size / 3.6
+                                hero.set_target_velocity(speed * shifted.get_forward_vector())
+                            return hero
+        return self.world.try_spawn_actor(self.hero_blueprints, start)
+
     def reset_hero(self, hero_config):
         """This function resets / spawns the hero vehicle and its sensors"""
 
@@ -276,8 +329,7 @@ class CarlaCore:
         random.shuffle(spawn_points)
         for i in range(0,len(spawn_points)):
             next_spawn_point = spawn_points[i % len(spawn_points)]
-            self.start_location = next_spawn_point.location
-            self.hero = self.world.try_spawn_actor(self.hero_blueprints, next_spawn_point)
+            self.hero = self.spawn_hero(next_spawn_point, hero_config.get("random_start"))
             if self.hero is not None:
                 print("Hero spawned!")
                 break
