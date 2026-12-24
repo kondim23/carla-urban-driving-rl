@@ -1,0 +1,17 @@
+# Local settings with one decision every 0.2 seconds. The rest is the same as in ppo_config_local_v2.yaml
+base: "ppo_config_local_v2.yaml"
+
+training:
+  gamma: 0.9606  # 0.99 ^ 4: looks equally far ahead in seconds
+
+model:
+  initial_steer_std: 0.37  # start value of the random part of the steering. Small, because each action lasts 4 ticks
+
+env_config:
+  experiment:
+    hero:
+      random_start:
+        grow_episodes: 400  # one update covers several episodes, so the errors grow slowly
+    others:
+      ticks_per_decision: 4  # of 0.05 seconds. The cameras only draw at the last one
+      max_time_episode: 1199  # ends at tick 1200, 60 seconds, which is the last tick of a decision

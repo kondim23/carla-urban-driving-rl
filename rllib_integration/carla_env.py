@@ -15,6 +15,8 @@ class CarlaEnv(gym.Env):
     def __init__(self, config):
         """Initializes the environment"""
         self.config = config
+        # The same action is used for this many ticks. The cameras only draw at the last one
+        self.ticks_per_decision = self.config["experiment"]["others"].get("ticks_per_decision", 1)
 
         self.experiment = self.config["experiment"]["type"](self.config["experiment"])
         self.action_space = self.experiment.get_action_space()
@@ -37,17 +39,26 @@ class CarlaEnv(gym.Env):
         return observation, info
 
     def step(self, action):
-        """Computes one tick of the environment in order to return the new observation,
-        as well as the rewards"""
+        """Computes the ticks of one decision in order to return the new observation,
+        as well as the sum of the rewards"""
         control = self.experiment.compute_action(action)
-        sensor_data = self.core.tick(control, meanwhile=lambda: self.experiment.update(self.core))
+        reward = 0
 
-        observation, info = self.experiment.get_observation(sensor_data)
-        done = self.experiment.get_done_status(observation, self.core)
-        reward = self.experiment.compute_reward(observation, self.core)
+        for tick in range(1, self.ticks_per_decision + 1):
+            sensor_data = self.core.tick(control, meanwhile=lambda: self.experiment.update(self.core),
+                                         has_images=tick == self.ticks_per_decision)
 
-        # With the thesis reward, every end of an episode counts as terminated, also the time limit
-        truncated = done and self.experiment.is_truncated()
+            observation, info = self.experiment.get_observation(sensor_data)
+            done = self.experiment.get_done_status(observation, self.core)
+            reward += self.experiment.compute_reward(observation, self.core)
+
+            # With the thesis reward, every end of an episode counts as terminated, also the time limit
+            truncated = done and self.experiment.is_truncated()
+
+            # At the time limit the network still values the last images, so wait for new ones
+            if done and not truncated:
+                break
+
         terminated = done and not truncated
 
         return observation, reward, terminated, truncated, info

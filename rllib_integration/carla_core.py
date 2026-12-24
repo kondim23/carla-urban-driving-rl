@@ -433,7 +433,7 @@ class CarlaCore:
         self.actors = self.world.get_actors(vehicles_id_list + walkers_id_list + controllers_id_list)
         self.npc_vehicles = list(self.world.get_actors(vehicles_id_list)) if vehicles_id_list else []
 
-    def tick(self, control, meanwhile=None):
+    def tick(self, control, meanwhile=None, has_images=True):
         """
         Performs one tick of the simulation, moving all actors, and getting the sensor data.
         The images arrive later than the new positions, so 'meanwhile' is called before waiting for them.
@@ -444,7 +444,7 @@ class CarlaCore:
             self.apply_hero_control(control)
 
         # Tick once the simulation
-        self.world.tick()
+        frame = self.world.tick()
 
         # Move the spectator
         if self.config["enable_rendering"] and self.config["show_display"]:
@@ -461,7 +461,7 @@ class CarlaCore:
             meanwhile()
 
         # Return the new sensor data
-        return self.get_sensor_data()
+        return self.get_sensor_data(frame, has_images)
 
     def set_spectator_camera_view(self):
         """This positions the spectator as a 3rd person view of the hero vehicle"""
@@ -491,7 +491,7 @@ class CarlaCore:
         """Applies the control calcualted at the experiment to the hero"""
         self.hero.apply_control(control)
 
-    def get_sensor_data(self):
+    def get_sensor_data(self, frame, has_images=True):
         """Returns the data sent by the different sensors at this tick"""
-        sensor_data = self.sensor_interface.get_data()
+        sensor_data = self.sensor_interface.get_data(frame, has_images)
         return sensor_data

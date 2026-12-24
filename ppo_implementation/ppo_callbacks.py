@@ -13,11 +13,17 @@ class PPOCallbacks(RLlibCallback):
         episode.custom_data["speed"] = []
         episode.custom_data["reward_terms"] = defaultdict(float)
 
-    def on_episode_step(self, *, episode, env, env_index, **kwargs):
-        experiment = env.envs[env_index].unwrapped.experiment
-        episode.custom_data["speed"].append(experiment.last_velocity)
+    def on_episode_step(self, *, episode, env, env_index, metrics_logger, **kwargs):
+        env = env.envs[env_index].unwrapped
+        experiment = env.experiment
+        episode.custom_data["speed"].extend(experiment.decision_speeds)
 
-        for name, value in experiment.reward_terms.items():
+        # To compare trainings with a different number of ticks per decision
+        seconds = len(experiment.decision_speeds) * env.config["carla"]["timestep"]
+        metrics_logger.log_value("driven_seconds", seconds, reduce="sum")
+        metrics_logger.log_value("driven_seconds_total", seconds, reduce="lifetime_sum")
+
+        for name, value in experiment.decision_terms.items():
             episode.custom_data["reward_terms"][name] += value
 
         heading_deviation = experiment.last_heading_deviation
@@ -26,7 +32,7 @@ class PPOCallbacks(RLlibCallback):
 
     def on_episode_end(self, *, episode, env, env_index, metrics_logger, **kwargs):
         env = env.envs[env_index].unwrapped
-        speed = np.array(episode.custom_data["speed"])  # km/h, one value per step
+        speed = np.array(episode.custom_data["speed"])  # km/h, one value per tick
         values = {
             "speed_kmh": speed.mean(),
             "distance_m": speed.sum() / 3.6 * env.config["carla"]["timestep"],

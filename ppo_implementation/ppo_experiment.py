@@ -76,6 +76,8 @@ class PPOExperiment(BaseExperiment):
         self.done_time_episode = False
         self.done_off_road = False
         self.reward_terms = {}
+        self.decision_terms = {}  # sums of all ticks of the last decision
+        self.decision_speeds = []  # km/h, one value per tick of the last decision
         if self.reward_v2 is not None:
             self.reward_v2.reset()
 
@@ -121,6 +123,7 @@ class PPOExperiment(BaseExperiment):
 
     def compute_action(self, action):
         """Given the action, returns a carla.VehicleControl() which will be applied to the hero"""
+        self.decision_terms, self.decision_speeds = {}, []
 
         control = carla.VehicleControl()
         action = [float(value) for value in action] #carla only accepts python floats
@@ -147,9 +150,10 @@ class PPOExperiment(BaseExperiment):
         """
 
         #live frame of each camera
-        images = np.stack([sensor_data[camera][1][:, :, 0] for camera in self.cameras])
-        if self.pack_images:
-            images = pack_classes(images)
+        if self.cameras[0] in sensor_data:
+            images = np.stack([sensor_data[camera][1][:, :, 0] for camera in self.cameras])
+            self.last_images = pack_classes(images) if self.pack_images else images
+        images = self.last_images  # the newest ones, when this tick has none (see carla_env.py)
 
         #identify collision if any
         self.collision = "collision" in sensor_data.keys()
@@ -212,10 +216,14 @@ class PPOExperiment(BaseExperiment):
         return self.reward_scale * sum(self.reward_terms.values())
 
     def compute_reward(self, observation, core):
-        """Computes the reward"""
-        if self.reward_v2 is not None:
-            return self.compute_reward_v2(core)
+        """Computes the reward of one tick"""
+        reward = self.compute_thesis_reward(core) if self.reward_v2 is None else self.compute_reward_v2(core)
+        self.decision_speeds.append(self.last_velocity)
+        for name, value in self.reward_terms.items():
+            self.decision_terms[name] = self.decision_terms.get(name, 0.0) + value
+        return reward
 
+    def compute_thesis_reward(self, core):
         max_speed = 20
         max_reactive_distance = 6
         alpha = max_speed/(max_reactive_distance-1)

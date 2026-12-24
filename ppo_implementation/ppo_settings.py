@@ -39,6 +39,14 @@ def load_settings(path):
     # The environment and the network have to agree about the images
     settings["model"]["num_frames"] = experiment["others"]["framestack"]
     experiment["others"]["pack_images"] = settings["model"].get("class_layers", False)
+
+    # The cameras only draw at the last tick of each decision. The time is a little shorter than these
+    # ticks, because with exactly the same time, rounding makes the second image one tick late
+    ticks = experiment["others"].get("ticks_per_decision", 1)
+    if ticks > 1:
+        for sensor in experiment["hero"]["sensors"].values():
+            if sensor["type"].startswith("sensor.camera"):
+                sensor["sensor_tick"] = ticks * settings["env_config"]["carla"]["timestep"] - 0.00001
     return settings
 
 

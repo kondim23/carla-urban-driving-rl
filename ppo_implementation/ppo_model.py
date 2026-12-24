@@ -104,6 +104,8 @@ class PPOModel(TorchRLModule, InferenceOnlyAPI, ValueFunctionAPI):
         # Optional start value of the first action (throttle, or the single pedal). Training can change it
         with torch.no_grad():
             output.bias[0] += self.model_config.get("initial_pedal", 0.0)
+            # Optional start value of the random part of the steering, which is always the second action
+            output.bias[num_actions + 1] += math.log(self.model_config.get("initial_steer_std", 1.0))
 
     def get_non_inference_attributes(self):
         return ["value_net"]

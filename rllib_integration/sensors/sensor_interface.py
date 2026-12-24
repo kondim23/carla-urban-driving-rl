@@ -34,12 +34,18 @@ class SensorInterface(object):
         else:
             self._sensors[name] = sensor
 
-    def get_data(self):
-        """Returns the data of all the registered sensors as a dictionary {sensor_name: sensor_data}"""
+    def get_data(self, frame, has_images=True):
+        """
+        Returns the data of all the registered sensors as a dictionary {sensor_name: sensor_data}.
+        Without 'has_images', this tick has no images and only the events are returned.
+        """
         try:
             data_dict = {}
-            while len(data_dict.keys()) < len(self._sensors.keys()):
+            while has_images and len(data_dict.keys()) < len(self._sensors.keys()):
                 sensor_data = self._data_buffers.get(True, self._queue_timeout)
+                if sensor_data[1] != frame:
+                    raise RuntimeError("{} sent data of tick {}, but tick {} was expected".format(
+                        sensor_data[0], sensor_data[1], frame))
                 data_dict[sensor_data[0]] = (sensor_data[1], sensor_data[2])
 
         except queue.Empty:
