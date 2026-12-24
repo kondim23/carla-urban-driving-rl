@@ -2,6 +2,183 @@
 
 **This repository is the rebirth of my BSc thesis project. It rebuilds the project on current versions of CARLA, Ray and PyTorch.**
 
-The project trains one neural network to drive a car in the [CARLA](https://carla.org/) simulator, from camera images to the controls of the car. The goal is an agent that follows a route through a town, including intersections and turns, with driving tests that measure it.
+The project trains one neural network to drive a car in the [CARLA](https://carla.org/) simulator, from camera images to steering and pedal. The goal is an agent that follows a route through a town, including intersections and turns, with driving tests that measure it.
 
 I wrote the first version for [my thesis](thesis/End-To-End%20On-Policy%20Reinforcement%20Learning%20on%20a%20Self-Driving%20Car%20in%20Urban%20Settings.pdf) at the National and Kapodistrian University of Athens in October 2023. It trained a PPO agent with several CARLA simulators in parallel on AWS, using Ray RLlib and PyTorch.
+
+> **Status:** in progress. The project runs on one Windows computer. Only short test runs have been done, so there is no trained agent yet. The scripts for AWS use CARLA 0.9.11 and Ray 1.1.0, and do not work with the current code.
+
+## Contents
+
+- [What I implemented](#what-i-implemented)
+- [How the system works](#how-the-system-works)
+- [Goals](#goals)
+- [Roadmap](#roadmap)
+- [Repository structure](#repository-structure)
+- [Setup and use](#setup-and-use)
+
+## What I implemented
+
+- **Current versions.** The code runs on Windows with CARLA 0.9.16, PyTorch 2.14 and the new API of Ray RLlib 2.61.
+- **A reward for driving along a route.** The car earns points for progress on its route, for the right speed and for keeping to its lane. The rules also work inside intersections.
+- **Random routes.** The route picks one of the possible directions at every intersection. The network gets the next one as an input: follow the lane, left, right or straight.
+- **Traffic lights and other vehicles.** The network gets the state of the traffic light ahead and the distance to it. The target speed falls in front of a red or yellow light and behind another vehicle.
+- **Images as class layers.** The classes of the segmentation cameras are grouped into eight layers, such as road, road lines and road users.
+- **Cameras where a real car can carry them.** One looks forward from the front edge of the roof, and two look left and right from the door mirrors.
+- **One pedal.** A single value goes from full brake to full throttle.
+- **One decision every 0.2 seconds.** The car holds the steering and the pedal in between, and the cameras draw only the images that the network uses.
+- **Difficult starts and recovery.** About half of the episodes start beside the lane and turned away from it, so that the car can learn to return.
+- **A training loop for one computer.** It works with 16 GB of RAM and 6 GB of graphics memory, stops cleanly with Ctrl+C and continues from the newest save.
+- **Tests without the simulator.** They check the reward, the route, the images, the network inputs, the length of a decision and the choice of the newest save.
+
+## How the system works
+
+![The simulator gives camera images and driving data to the network, which returns steering and pedal every 0.2 seconds. The reward goes to PPO, which updates the network.](docs/images/system.png)
+
+The values below are the settings of `ppo_config_local_v3.yaml`.
+
+### Input
+
+| Input | Content |
+|---|---|
+| Cameras | Semantic segmentation to the front, left and right, 90 degrees each, as eight class layers of 150 × 150 pixels |
+| Time | The last four images of each camera, 0.2 seconds apart |
+| Next direction | Follow the lane, left, right or straight, from about 20 m before an intersection until its end |
+| Traffic light ahead | None, green, yellow or red, and the distance to its stop line, up to 20 m ahead |
+| Speed | The speed of the car |
+
+The class layers are road, road lines, other ground such as pavements, road users, traffic lights, objects, plants and everything else. The cameras take images of 300 × 300 pixels. Each value in a layer is the share of a square of 2 × 2 pixels that belongs to it, so thin lane lines stay visible.
+
+### Output
+
+Steering from -1 to 1, and one pedal from -1 (full brake) to 1 (full throttle).
+
+### Reward
+
+The reward is calculated at every simulator step of 0.05 seconds. A decision gets the sum of its four steps, multiplied by 0.05.
+
+| Rule | Value at each step |
+|---|---|
+| Progress along the route | +1 for each metre, and nothing outside the lanes |
+| Speed | +1 at the target speed, and less the further the speed is from it. Nothing outside the lanes |
+| Heading, compared with the route | 0 to -1 |
+| Distance from the lane centre | 0 to -1 |
+| Not steering back when turned more than about 24 degrees from the route | -0.05 |
+| Facing against the route | -0.5 |
+| Outside the lanes, or far from the route | -0.5, and -0.1 more for each metre |
+| Returning to the lanes | About +1 for each metre closer, and -1 for each metre further away |
+| Missed turn | -10 once, then the car gets a new route |
+| Collision, not returning to the lanes, standing still too long or falling off the map | -100, and the episode ends |
+
+The target speed is 20 km/h. In front of a red or yellow light, or behind a vehicle on the path of the car, up to 20 m ahead, it falls to the speed from which the car can still stop 2 m before it.
+
+### Episodes
+
+- **Route:** a random direction at each intersection, planned about 60 m ahead.
+- **Start:** about half of the starts are difficult. The car stands up to 3 m to the side and is turned by up to 60 degrees, and sometimes it is already rolling at up to 15 km/h. These errors start at about 30% of their full size and grow during the first 400 episodes.
+- **Recovery:** a car that leaves the lanes has time to return. The episode ends when it is more than 8 m outside, or outside for 10 seconds. This time starts again when the car has been back for 1 second.
+- **End:** a collision, not returning to the lanes, standing still for 5 seconds, falling off the map, or the time limit of 60 seconds. Waiting at a red light or behind a vehicle does not count as standing still, and touching a kerb does not count as a collision. The time limit has no penalty.
+
+### Network and training
+
+- **Network:** seven convolution layers with about 2 million weights. One network chooses the action, and a second one with the same layers estimates the value of the situation. The next direction, the traffic light and the speed join the image features before the output layer.
+- **Training:** PPO, with an update after every 400 decisions, which are 80 seconds of driving.
+- **Efficiency:** the images are stored only once, with 2 bytes for each square of 2 × 2 pixels, and the first layer of both networks is calculated together. On a GTX 1060, a round of driving and learning takes about 40 seconds.
+
+## Goals
+
+1. **Measure driving, not only reward.** Report route completion and collisions per kilometre, separately for straight roads and intersections.
+2. **Drive through intersections.** The agent should follow a given route and turn left, turn right or go straight.
+3. **Compare with a simple driver.** Every result is shown next to a rule-based driver on the same routes.
+4. **Generalise.** The agent is tested in a town that it has never seen in training.
+5. **Make every run repeatable.** Settings, code version, cost, logs and results are saved for each run.
+
+Target numbers will be set once the rule-based driver has been measured on the test routes.
+
+## Roadmap
+
+Each phase has a check that shows when it is finished.
+
+- [x] **Phase 1: Run the project locally.** Check the settings and library versions, then make a short training run.
+  *Check: a short run starts, saves a checkpoint and can be loaded again.*
+- [ ] **Phase 2: Build the driving test.** 20 fixed routes, half of them with turns, in a town kept only for testing. Add the rule-based driver.
+  *Check: the same driver gets similar results when the test is repeated.*
+- [ ] **Phase 3: Build and test the reward.** Reward progress along the route, lane position and the right reaction to traffic lights. Place the car in known positions, such as off-centre, at a green light or in an intersection, and check each value.
+  *Check: all reward tests pass.*
+- [ ] **Phase 4: Extend the input.** Add the route and the state of the traffic light. Set a memory limit first, and design the input to fit it.
+  *Check: memory use stays under the limit during a long test run.*
+- [ ] **Phase 5: Train in small steps.** Start in one town with 30 other vehicles. Then add more vehicles and more towns.
+  *Check: the driving test improves at each level before the next one starts.*
+- [ ] **Phase 6: Test the limits.** Unseen town, noise in the images, slightly shifted cameras, and the time the network needs for each decision.
+  *Check: a final report compares the new agent with the rule-based driver.*
+
+Still to be decided:
+
+- Which town to keep for testing.
+- The budget for cloud training.
+
+## Repository structure
+
+| Path | Contents |
+|---|---|
+| `ppo_train.py` | Starts the training |
+| `ppo_inference_ray.py` | Loads a checkpoint and drives with it |
+| `ppo_inference.py` | Separate inference script with its own model. It does not load checkpoints of `ppo_train.py` |
+| `ppo_implementation/` | Observations, actions, reward, route, network, training loop and settings |
+| `rllib_integration/` | Connection between CARLA and RLlib, sensors and weather |
+| `tests/` | Tests that run without the simulator |
+| `docs/images/` | The diagram of this page |
+| `requirements.txt` | Python packages. PyTorch is in `ppo_implementation/ppo_requirements.txt` |
+| `local_env.example.ps1` | Example of the script that sets the folders for running on Windows |
+| `aws/` | Scripts for AWS machines and the installation of CARLA, for CARLA 0.9.11 and Ray 1.1.0 |
+| `thesis/` | The BSc thesis |
+
+The settings files are in `ppo_implementation/`:
+
+| File | Use |
+|---|---|
+| `ppo_config_local_v3.yaml` | The current design, with one decision every 0.2 seconds. It builds on v2 |
+| `ppo_config_local_v2.yaml` | The v2 reward, the route and the added inputs, with one decision every 0.05 seconds. It builds on `ppo_config_local.yaml` |
+| `ppo_config_local.yaml` | Values for one computer with a small GPU: one simulator, one town (Town05), 30 other vehicles and a learning rate of 0.00005 |
+| `ppo_config.yaml` | The settings of the thesis, with five towns and 100 vehicles. This larger setup has not been tested yet with the current versions, and Town07 needs the additional maps of CARLA |
+
+## Setup and use
+
+**Main versions:** Python 3.12, CARLA 0.9.16, Ray/RLlib 2.61.0, PyTorch 2.14.1 with CUDA 12.6. Training needs an NVIDIA GPU.
+
+Tested on Windows 10 with 16 GB of RAM and a GTX 1060 with 6 GB. Windows uses free space on its system drive as extra memory, so keep at least 20 GB free there.
+
+1. Download CARLA 0.9.16 for Windows from the [CARLA releases](https://github.com/carla-simulator/carla/releases/tag/0.9.16) and extract it.
+2. Make CARLA open Town05 first. Its default town is much larger, and loading it needs about twice as much memory. In `CarlaUE4/Config/DefaultEngine.ini`, change these two lines:
+   ```ini
+   GameDefaultMap=/Game/Carla/Maps/Town05_Opt.Town05_Opt
+   ServerDefaultMap=/Game/Carla/Maps/Town05_Opt.Town05_Opt
+   ```
+3. Create a Python 3.12 environment and install the packages:
+   ```powershell
+   pip install -r ppo_implementation/ppo_requirements.txt
+   pip install -r requirements.txt
+   ```
+4. Copy `local_env.example.ps1` to `local_env.ps1`, write your own folders in it, and run it in every new PowerShell window:
+   ```powershell
+   . .\local_env.ps1
+   ```
+5. Train. This short example stops after two rounds:
+   ```powershell
+   python ppo_train.py ppo_implementation/ppo_config_local_v3.yaml -d ray_results -n smoke_test --stop-iters 2 --tboff
+   ```
+   Ctrl+C stops a training at any time. There is a save after every round, and the same command with `--restore` continues from the newest one. `--stop-iters` counts all rounds, also the earlier ones, so use a higher number to continue, for example 4.
+6. Drive for 60 seconds with a checkpoint of the training:
+   ```powershell
+   python ppo_inference_ray.py ppo_implementation/ppo_config_local_v3.yaml <path-to-checkpoint> --seconds 60
+   ```
+7. Run the tests:
+   ```powershell
+   python -m unittest
+   ```
+
+### AWS
+
+The scripts in `aws/` and `ppo_implementation/ppo_autoscaler.yaml` install CARLA 0.9.11 and Ray 1.1.0, so they do not work with the current code.
+
+To train on several AWS machines, first fill in the private values (machine image and security group) in `ppo_implementation/ppo_autoscaler.yaml`. Do not commit them.
