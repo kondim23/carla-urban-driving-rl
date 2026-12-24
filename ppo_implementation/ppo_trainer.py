@@ -21,7 +21,7 @@ class CustomPPOLearner(PPOTorchLearner):
             module_id=module_id, config=policy_config, batch=batch, fwd_out=fwd_out)
 
         module = self.module[module_id].unwrapped()
-        values = module.compute_values(batch)
+        values = module.compute_values(batch, embeddings=fwd_out.get(Columns.EMBEDDINGS))
         previous_values = batch[Columns.VF_PREDS]
         targets = batch[Postprocessing.VALUE_TARGETS]
 

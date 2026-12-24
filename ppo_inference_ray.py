@@ -22,7 +22,11 @@ def load_model(checkpoint, settings):
 
 def compute_action(model, device, obs, action_space):
     """Returns the action without exploration: the mean of each action, inside its limits"""
-    batch = {Columns.OBS: torch.from_numpy(obs).unsqueeze(0).to(device)}
+    def to_batch(value):
+        return torch.from_numpy(value).unsqueeze(0).to(device)
+
+    obs = {k: to_batch(v) for k, v in obs.items()} if isinstance(obs, dict) else to_batch(obs)
+    batch = {Columns.OBS: obs}
     with torch.no_grad():
         output = model.forward_inference(batch)[Columns.ACTION_DIST_INPUTS]
     mean = output[0].chunk(2)[0].cpu().numpy()

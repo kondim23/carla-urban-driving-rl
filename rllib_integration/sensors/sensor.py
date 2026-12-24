@@ -117,6 +117,13 @@ class CameraSemanticSegmentation(BaseCamera):
     def __init__(self, name, attributes, interface, parent):
         super().__init__(name, attributes, interface, parent)
 
+    def parse(self, sensor_data):
+        """Returns the class of each pixel, with shape [height, width, 1]"""
+        # CARLA writes the class in the red channel of a BGRA image. The other colours are zero.
+        array = np.frombuffer(sensor_data.raw_data, dtype=np.uint8)
+        array = np.reshape(array, (sensor_data.height, sensor_data.width, 4))
+        return array[:, :, 2:3].copy()
+
 
 class CameraDVS(CarlaSensor):
 

@@ -2,17 +2,18 @@
 
 import math
 import numpy as np
-from gymnasium.spaces import Box
+from gymnasium.spaces import Box, Dict
 
 import carla
 
 from rllib_integration.base_experiment import BaseExperiment
 from rllib_integration.helper import post_process_image
 
-from ppo_implementation.ppo_reward import RewardV2
-from ppo_implementation.ppo_route import Route
+from ppo_implementation.ppo_reward import LIGHTS, RewardV2
+from ppo_implementation.ppo_route import COMMANDS, Route
 
 
+SPEED_SCALE = 40.0  # km/h that the network gets as 1
 GROUND = ("static.sidewalk", "static.road", "static.roadline", "static.ground", "static.terrain")
 
 
@@ -31,13 +32,21 @@ class PPOExperiment(BaseExperiment):
         if reward not in ("thesis", "v2"):
             raise ValueError("Unknown reward: {}".format(reward))
         self.reward_v2 = RewardV2(self.config["others"].get("reward_rules")) if reward == "v2" else None
+        # Every camera of the settings is part of the input, from the last to the first
+        self.cameras = [name for name, sensor in self.config.get("hero", {}).get("sensors", {}).items()
+                        if sensor["type"].startswith("sensor.camera")][::-1]
+        self.use_speed = self.config["others"].get("speed_input", False)
         self.use_route = self.config["others"].get("route", False)
         if self.use_route and self.reward_v2 is None:
             raise ValueError("A route needs the v2 reward")
+        self.use_light = self.config["others"].get("light_input", False)
+        if self.use_light and not self.use_route:
+            raise ValueError("The traffic light input needs a route")
         self.reward_scale = self.config["others"].get("reward_scale", 1.0)
 
     def update(self, core):
-        """Plans the route at the start of the episode, and then moves along it"""
+        """Reads the speed. Plans the route at the start of the episode, and then moves along it"""
+        self.current_speed = self.get_speed(core.hero)
         if not self.use_route:
             return
         if self.reward_v2.route is None:
@@ -47,6 +56,8 @@ class PPOExperiment(BaseExperiment):
             self.reward_v2.route.progress = 0.0
         else:
             self.reward_v2.update_route(core)
+        if self.use_light:
+            self.current_light = self.reward_v2.get_light_vector(core)
 
     def reset(self):
         """Called at the beginning and each time the simulation is reset"""
@@ -66,11 +77,10 @@ class PPOExperiment(BaseExperiment):
         # hero variables
         self.last_location = None
         self.last_velocity = 0
+        self.current_speed = 0.0  # km/h, from the same simulation step as the images
 
         # Sensor stack
-        self.prev_image_0 = None
-        self.prev_image_1 = None
-        self.prev_image_2 = None
+        self.last_images = None
 
         self.last_heading_deviation = 0
 
@@ -83,19 +93,27 @@ class PPOExperiment(BaseExperiment):
             ) #action space defining velocity [0.0,1.0], steering [-1.0,1.0] and braking [0.0,1.0]
 
     def get_observation_space(self):
-        num_of_channels = 3
-        count_of_cameras = 3
+        num_of_channels = 1  # the class of each pixel
+        count_of_cameras = len(self.cameras)
         image_space = Box(
             low=0,
             high=255,
             shape=(
-                self.config["hero"]["sensors"]["cam_sem_seg_front"]["image_size_x"],
-                self.config["hero"]["sensors"]["cam_sem_seg_front"]["image_size_y"],
+                self.config["hero"]["sensors"][self.cameras[0]]["image_size_x"],
+                self.config["hero"]["sensors"][self.cameras[0]]["image_size_y"],
                 num_of_channels * count_of_cameras * self.frame_stack,
             ),
             dtype=np.uint8,
         ) #observations of shape [image_size_x, image_size_y, num_of_channels * count_of_cameras * frame_stack]
-        return image_space
+        # Optional inputs next to the image: next direction of the route, next traffic light, speed
+        spaces = {"image": image_space}
+        if self.use_route:
+            spaces["command"] = Box(0.0, 1.0, (len(COMMANDS),), np.float32)
+        if self.use_light:
+            spaces["light"] = Box(0.0, 1.0, (len(LIGHTS) + 1,), np.float32)
+        if self.use_speed:
+            spaces["speed"] = Box(0.0, np.inf, (1,), np.float32)
+        return Dict(spaces) if len(spaces) > 1 else image_space
 
     def get_actions(self):
         return self.get_action_space()
@@ -125,31 +143,19 @@ class PPOExperiment(BaseExperiment):
         The information variable can be empty
         """
 
-        #concatenate live camera frames
-        for camera in ("cam_sem_seg_front","cam_sem_seg_left","cam_sem_seg_right"):
-            if camera=="cam_sem_seg_front":
-                image=sensor_data[camera][1]
-            else:
-                image = np.concatenate([sensor_data[camera][1], image], axis=2)
+        #live frame of each camera
+        image = np.concatenate([
+            sensor_data[camera][1]
+            for camera in self.cameras
+        ], axis=2)
 
-        if self.prev_image_0 is None:
-            self.prev_image_0 = image
-            self.prev_image_1 = self.prev_image_0
-            self.prev_image_2 = self.prev_image_1
+        #oldest frame first, live frame last. The first observation repeats the live frame
+        if self.last_images is None:
+            images = np.concatenate([image] * self.frame_stack, axis=2)
+        else:
+            images = np.concatenate([self.last_images[:, :, image.shape[2]:], image], axis=2)
 
-        images = image
-
-        #concatenate live and previous frames
-        if self.frame_stack >= 2:
-            images = np.concatenate([self.prev_image_0, images], axis=2)
-        if self.frame_stack >= 3 and images is not None:
-            images = np.concatenate([self.prev_image_1, images], axis=2)
-        if self.frame_stack >= 4 and images is not None:
-            images = np.concatenate([self.prev_image_2, images], axis=2)
-
-        self.prev_image_2 = self.prev_image_1
-        self.prev_image_1 = self.prev_image_0
-        self.prev_image_0 = image
+        self.last_images = images
 
         #identify collision if any
         self.collision = "collision" in sensor_data.keys()
@@ -157,7 +163,14 @@ class PPOExperiment(BaseExperiment):
             # The way back to the lane can go over a kerb, which is not an accident
             self.collision = sensor_data["collision"][1][0].type_id not in GROUND
 
-        return images, {}
+        observation = {"image": images}
+        if self.use_route:
+            observation["command"] = self.reward_v2.route.get_command_vector()
+        if self.use_light:
+            observation["light"] = self.current_light
+        if self.use_speed:
+            observation["speed"] = np.array([self.current_speed / SPEED_SCALE], dtype=np.float32)
+        return (observation if len(observation) > 1 else images), {}
 
     def get_speed(self, hero):
         """Computes the speed of the hero vehicle in Km/h"""

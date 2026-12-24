@@ -1,6 +1,6 @@
 #!/usr/bin/env python
 
-"""Checks the planned route, and the reward that uses it. No simulator needed.
+"""Checks the planned route, and the reward and the network input that use it. No simulator needed.
 
 Use:  python -m unittest tests.test_route
 """
@@ -12,7 +12,9 @@ from unittest import mock
 
 import carla
 import numpy as np
+import torch
 
+from ppo_implementation.ppo_model import CommandNetwork
 from ppo_implementation.ppo_reward import RewardV2
 from ppo_implementation.ppo_route import COMMANDS, Route, get_command
 
@@ -140,6 +142,15 @@ class TestRoute(unittest.TestCase):
             self.assertFalse(ended)  # a new route starts instead, after one penalty
             self.assertEqual(missed, 1)
             self.assertLess(bad, good)
+
+    def test_network_input(self):
+        torch.manual_seed(0)
+        filters = [[4, [5, 5], 4], [8, [5, 5], 4], [16, [3, 3], 1]]
+        network = CommandNetwork((36, 36, 12), filters, len(COMMANDS), 4)
+        image = torch.randint(0, 28, (2, 12, 36, 36)).float()
+        left, right = torch.eye(4)[[1, 1]], torch.eye(4)[[2, 2]]
+        self.assertEqual(network(image, left).shape, (2, 4))
+        self.assertFalse(torch.allclose(network(image, left), network(image, right)))
 
 
 if __name__ == "__main__":

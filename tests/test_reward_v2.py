@@ -117,6 +117,21 @@ class TestRewardV2(unittest.TestCase):
         self.assertEqual(step(lights=[FakeLight(-1, red)])[0].target, 20)
         self.assertEqual(step(lights=[FakeLight(7, red, yaw=180)])[0].target, 20)
 
+    def test_light_input(self):
+        red, green = carla.TrafficLightState.Red, carla.TrafficLightState.Green
+
+        def vector(*lights):
+            reward, _, core = step(lights=lights)
+            reward.route = SimpleNamespace(get_path=lambda length: np.array([[0.0, 0.0], [30.0, 0.0]]))
+            return reward.get_light_vector(core).tolist()
+
+        self.assertEqual(vector(), [1, 0, 0, 0, 1])
+        self.assertEqual(vector(FakeLight(12, red)), [0, 0, 0, 1, 0.5])  # 2 m of the 12 are the car
+        self.assertEqual(vector(FakeLight(12, green)), [0, 1, 0, 0, 0.5])
+        self.assertEqual(vector(FakeLight(12, green), FakeLight(7, red)), [0, 0, 0, 1, 0.25])
+        self.assertEqual(vector(FakeLight(-1, red)), [1, 0, 0, 0, 1])
+        self.assertEqual(vector(FakeLight(12, carla.TrafficLightState.Off))[:4], [1, 0, 0, 0])
+
     def test_waiting(self):
         self.assertTrue(step(others=[FakeVehicle(5.5)])[0].is_waiting())
         self.assertFalse(step()[0].is_waiting())

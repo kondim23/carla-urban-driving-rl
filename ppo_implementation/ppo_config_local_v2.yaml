@@ -9,11 +9,33 @@ training:
   train_batch_size_per_learner: 400  # 20 seconds of driving
   num_epochs: 10
 
+model:
+  class_layers: True  # the input has one layer for each group of classes
+  conv_filters: [  # as in ppo_config.yaml, but stride 2 at first, because these layers have half the size
+    [16, [5, 5], 2],
+    [32, [5, 5], 2],
+    [32, [5, 5], 2],
+    [64, [5, 5], 1],
+    [64, [5, 5], 2],
+    [128, [5, 5], 2],
+    [512, [5, 5], 1],
+  ]
+
 env_config:
   experiment:
+    hero:
+      sensors:  # places where cameras fit on a real Audi A2. transform: x, y, z, roll, pitch, yaw
+        cam_sem_seg_front:
+          transform: "0.55,0,1.6,0,0,0"  # front edge of the roof
+        cam_sem_seg_left:
+          transform: "0.6,-0.95,1.0,0,-15.0,-90.0"  # door mirror, a little down: shows the lane lines
+        cam_sem_seg_right:
+          transform: "0.6,0.95,1.0,0,-15.0,90.0"
     others:
       reward: "v2"  # "thesis" or "v2"
       reward_scale: 0.05  # keeps the values small, so that the value loss stays in a normal range
-      route: True  # random route: the reward pays for progress
+      route: True  # random route: the network gets the next direction, the reward pays for progress
+      light_input: True  # the network also gets the next traffic light: state and distance
+      speed_input: True  # the network also gets the speed of the car
       max_time_idle: 100  # 5 seconds. Waiting at a red light or behind a vehicle does not count
       max_time_episode: 1200  # 60 seconds, about 330 m at 20 km/h

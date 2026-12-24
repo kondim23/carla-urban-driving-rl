@@ -43,6 +43,7 @@ def target_speed(gap):
 
 
 RULES = ("endings", "obstacles", "lane")
+LIGHTS = ("none", "Green", "Yellow", "Red")
 
 
 class RewardV2:
@@ -193,6 +194,15 @@ class RewardV2:
         if state in (carla.TrafficLightState.Red, carla.TrafficLightState.Yellow):
             return gap
         return math.inf
+
+    def get_light_vector(self, core):
+        """The next light of the route as numbers: one for each of LIGHTS, and the distance (1: far)"""
+        vector = np.zeros(len(LIGHTS) + 1, dtype=np.float32)
+        state, gap = self.get_light(core, self.route.get_path(LOOK_AHEAD))
+        name = str(state) if gap <= LOOK_AHEAD else "none"
+        vector[LIGHTS.index(name) if name in LIGHTS else 0] = 1.0
+        vector[-1] = min(1.0, gap / LOOK_AHEAD)
+        return vector
 
     @staticmethod
     def get_thesis_target(core, location, heading):
