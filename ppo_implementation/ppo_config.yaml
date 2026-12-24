@@ -1,17 +1,47 @@
-# === Settings for Rollout Worker processes ===
-num_workers: 2
-rollout_fragment_length: 16
-num_envs_per_worker: 1
-batch_mode: "complete_episodes"
+# Settings of the thesis, with the names of RLlib 2.61. Each section is one group of settings
+# of the RLlib class PPOConfig.
+
+# === Environment runners: they collect the driving data ===
+env_runners:
+  num_env_runners: 2
+  num_envs_per_env_runner: 1
+  num_cpus_per_env_runner: 3
+  num_gpus_per_env_runner: 0.8
+  rollout_fragment_length: 16
+  batch_mode: "complete_episodes"
+  explore: True
 
 
-# === Settings for the Trainer process ===
-num_gpus: 1
-train_batch_size: 64
-optimizer: "Adam"
-model: {
-  dim: 300,
-  conv_filters: [
+# === Learner: it updates the network ===
+learners:
+  num_learners: 0  # 0: the learner runs in the main process
+  num_gpus_per_learner: 1
+
+
+# === PPO ===
+training:
+  gamma: 0.99
+  lr: 0.0025
+  train_batch_size_per_learner: 64
+  minibatch_size: 32
+  num_epochs: 30
+  shuffle_batch_per_epoch: True
+  use_critic: True
+  use_gae: True
+  lambda_: 1.0
+  use_kl_loss: True
+  kl_coeff: 0.2
+  kl_target: 0.01
+  clip_param: 0.3
+  vf_clip_param: 10.0
+  vf_loss_coeff: 1.0
+  entropy_coeff: 0.0
+  grad_clip: null
+
+
+# === Network ===
+model:
+  conv_filters: [  # [channels, kernel, stride]
     [16, [5, 5], 4],
     [32, [5, 5], 2],
     [32, [5, 5], 2],
@@ -20,78 +50,14 @@ model: {
     [128, [5, 5], 2],
     [512, [5, 5], 1],
   ]
-}
-
-
-# === PPO ===
-use_critic: True
-use_gae: True
-lambda: 1.0
-kl_coeff: 0.2
-sgd_minibatch_size: 32
-shuffle_sequences: True
-num_sgd_iter: 30
-lr_schedule: None
-entropy_coeff: 0.0
-entropy_coeff_schedule: None
-clip_param: 0.3
-vf_clip_param: 10.0
-grad_clip: None
-kl_target: 0.01
-
-
-# === Debug Settings ===
-# monitor: False
-# log_level: "WARN"
-# log_sys_usage: True
-
-
-# === Deep Learning Framework Settings ===
-framework: "torch"
-
-
-# === Exploration Settings ===
-exploration_config: {
-    "type": "StochasticSampling"
-  }
-
-
-# === Evaluation Settings ===
-evaluation_interval: None
-evaluation_num_episodes: 10
-in_evaluation: False
-evaluation_config: {}
-evaluation_num_workers: 0
-custom_eval_function: None
-
-
-# === Advanced Rollout Settings ===
-remote_worker_envs: False
-seed: None
-extra_python_environs_for_driver: {}
-extra_python_environs_for_worker: {}
-# timesteps_per_iteration: 20000
-
-
-# === Advanced Resource Settings ===
-num_cpus_per_worker: 3
-num_gpus_per_worker: 0.8
-# num_cpus_for_driver: 4
-# memory: 1000000000
-# object_store_memory: 1000000000
-# memory_per_worker: 1000000000
-# object_store_memory_per_worker: 1000000000
 
 
 # === Environment Settings ===
-gamma: 0.99
-horizon: None
-soft_horizon: False
-no_done_at_end: False
-normalize_actions: False
-clip_rewards: None
-clip_actions: True
-lr: 0.0025
+environment:
+  normalize_actions: False
+  clip_actions: True
+  clip_rewards: null
+
 env_config:
   carla:
     host: "localhost"
@@ -108,7 +74,7 @@ env_config:
   experiment:
     hero:
       blueprint: "vehicle.audi.a2"
-      sensors:
+      sensors:  # transform: x, y, z, roll, pitch, yaw
         cam_sem_seg_front:
           type: "sensor.camera.semantic_segmentation"
           transform: "0,0,2,0,0,0"
@@ -116,12 +82,12 @@ env_config:
           image_size_y: 300
         cam_sem_seg_left:
           type: "sensor.camera.semantic_segmentation"
-          transform: "0,0,2,0,-90.0,0"
+          transform: "0,0,2,0,0,-90.0"
           image_size_x: 300
           image_size_y: 300
         cam_sem_seg_right:
           type: "sensor.camera.semantic_segmentation"
-          transform: "0,0,2,0,90.0,0"
+          transform: "0,0,2,0,0,90.0"
           image_size_x: 300
           image_size_y: 300
         collision:

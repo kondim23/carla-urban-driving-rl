@@ -1,35 +1,33 @@
 #!/usr/bin/env python
 
-from __future__ import print_function
-
 import argparse
-import yaml
+import time
 
-import ray
-from ray.rllib.agents.ppo import PPOTrainer
+import numpy as np
+import torch
+
+from ray.rllib.core.columns import Columns
 
 from rllib_integration.carla_env import CarlaEnv
 from rllib_integration.carla_core import kill_all_servers
 
-from ppo_implementation.ppo_experiment import PPOExperiment
+from ppo_implementation.ppo_settings import load_network, load_settings
 
-# Set the experiment to EXPERIMENT_CLASS so that it is passed to the configuration
-EXPERIMENT_CLASS = PPOExperiment
 
-def parse_config(args):
-    """
-    Parses the .yaml configuration file into a readable dictionary
-    """
-    with open(args.configuration_file) as f:
-        config = yaml.load(f, Loader=yaml.FullLoader)
-        config["env"] = CarlaEnv
-        config["env_config"]["experiment"]["type"] = EXPERIMENT_CLASS
-        config["num_workers"] = 0
-        config["explore"] = False
-        del config["num_cpus_per_worker"]
-        del config["num_gpus_per_worker"]
+def load_model(checkpoint, settings):
+    """Loads only the network from a checkpoint of the training"""
+    device = "cuda" if torch.cuda.is_available() else "cpu"
+    return load_network(checkpoint, settings).to(device).eval(), device
 
-    return config
+
+def compute_action(model, device, obs, action_space):
+    """Returns the action without exploration: the mean of each action, inside its limits"""
+    batch = {Columns.OBS: torch.from_numpy(obs).unsqueeze(0).to(device)}
+    with torch.no_grad():
+        output = model.forward_inference(batch)[Columns.ACTION_DIST_INPUTS]
+    mean = output[0].chunk(2)[0].cpu().numpy()
+    return np.clip(mean, action_space.low, action_space.high)
+
 
 def main():
 
@@ -39,30 +37,37 @@ def main():
     argparser.add_argument(
         "checkpoint",
         type=str,
-        help="Checkpoint from which to roll out.")
+        help="Checkpoint folder from which to roll out.")
+    argparser.add_argument("--seconds",
+                           metavar="S",
+                           type=float,
+                           default=None,
+                           help="Stop after S seconds of driving (default: no limit)")
 
     args = argparser.parse_args()
-    args.config = parse_config(args)
+    settings = load_settings(args.configuration_file)
 
     try:
-        ray.init()
-
-        # Restore agent
-        agent = PPOTrainer(env=CarlaEnv, config=args.config)
-        agent.restore(args.checkpoint)
+        model, device = load_model(args.checkpoint, settings)
 
         # Initalize the CARLA environment
-        env = agent.workers.local_worker().env
-        obs = env.reset()
+        env = CarlaEnv(settings["env_config"])
+        obs, _ = env.reset()
 
-        while True:
-            action = agent.compute_action(obs)
-            obs, _, _, _ = env.step(action)
+        start, steps = time.time(), 0
+        while args.seconds is None or time.time() - start < args.seconds:
+            action = compute_action(model, device, obs, env.action_space)
+            obs, _, terminated, truncated, _ = env.step(action)
+            steps += 1
+
+            if terminated or truncated:
+                obs, _ = env.reset()
+
+        print("{} steps in {:.0f} seconds".format(steps, time.time() - start))
 
     except KeyboardInterrupt:
         print("\nshutdown by user")
     finally:
-        ray.shutdown()
         kill_all_servers()
 
 if __name__ == "__main__":

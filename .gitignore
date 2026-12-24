@@ -2,3 +2,4 @@ pyc
 __pycache__
 map_cache
 ray_results
+local_env.ps1

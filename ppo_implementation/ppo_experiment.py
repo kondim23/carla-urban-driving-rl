@@ -2,7 +2,7 @@
 
 import math
 import numpy as np
-from gym.spaces import Box
+from gymnasium.spaces import Box
 
 import carla
 
@@ -55,8 +55,8 @@ class PPOExperiment(BaseExperiment):
         num_of_channels = 3
         count_of_cameras = 3
         image_space = Box(
-            low=0.0,
-            high=255.0,
+            low=0,
+            high=255,
             shape=(
                 self.config["hero"]["sensors"]["cam_sem_seg_front"]["image_size_x"],
                 self.config["hero"]["sensors"]["cam_sem_seg_front"]["image_size_y"],
@@ -76,6 +76,7 @@ class PPOExperiment(BaseExperiment):
         """Given the action, returns a carla.VehicleControl() which will be applied to the hero"""
 
         control = carla.VehicleControl()
+        action = [float(value) for value in action] #carla only accepts python floats
         control.throttle = action[0] if action[0]>action[2] else 0 #restrict concurrent throttle and brake
         control.steer = action[1]
         control.brake = action[2] if action[0]<=action[2] else 0 #restrict concurrent throttle and brake
@@ -265,7 +266,7 @@ class PPOExperiment(BaseExperiment):
                 self.last_heading_deviation = 0
 
 
-            reaction_distance = np.Infinity
+            reaction_distance = np.inf
 
             #Nearest traffic Light Distance
             front_traffic_lights = hero.get_traffic_light()

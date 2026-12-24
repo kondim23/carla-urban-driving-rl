@@ -2,7 +2,7 @@
 
 from __future__ import print_function
 
-import gym
+import gymnasium as gym
 
 from rllib_integration.carla_core import CarlaCore
 
@@ -23,18 +23,18 @@ class CarlaEnv(gym.Env):
         self.core = CarlaCore(self.config['carla'])
         self.core.setup_experiment(self.experiment.config)
 
-        self.reset()
+    def reset(self, *, seed=None, options=None):
+        super().reset(seed=seed)
 
-    def reset(self):
         # Reset sensors hero and experiment
         self.hero = self.core.reset_hero(self.experiment.config["hero"])
         self.experiment.reset()
 
         # Tick once and get the observations
         sensor_data = self.core.tick(None)
-        observation, _ = self.experiment.get_observation(sensor_data)
+        observation, info = self.experiment.get_observation(sensor_data)
 
-        return observation
+        return observation, info
 
     def step(self, action):
         """Computes one tick of the environment in order to return the new observation,
@@ -46,4 +46,7 @@ class CarlaEnv(gym.Env):
         done = self.experiment.get_done_status(observation, self.core)
         reward = self.experiment.compute_reward(observation, self.core)
 
-        return observation, reward, done, info
+        # Every end of an episode counts as terminated, also the time limit, as in the thesis
+        terminated, truncated = done, False
+
+        return observation, reward, terminated, truncated, info

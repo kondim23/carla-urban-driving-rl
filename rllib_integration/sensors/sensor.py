@@ -130,7 +130,7 @@ class CameraDVS(CarlaSensor):
         """Parses the DVSEvents into an RGB image"""
         # sensor_data: [x, y, t, polarity]
         dvs_events = np.frombuffer(sensor_data.raw_data, dtype=np.dtype([
-            ('x', np.uint16), ('y', np.uint16), ('t', np.int64), ('pol', np.bool)]))
+            ('x', np.uint16), ('y', np.uint16), ('t', np.int64), ('pol', np.bool_)]))
 
         dvs_img = np.zeros((sensor_data.height, sensor_data.width, 3), dtype=np.uint8)
         dvs_img[dvs_events[:]['y'], dvs_events[:]['x'], dvs_events[:]['pol'] * 2] = 255 # Blue is positive, red is negative

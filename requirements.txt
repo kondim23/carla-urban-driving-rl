@@ -1,9 +1,15 @@
-ray[rllib]==1.1.0
-PyYAML==5.4.1
-paramiko==2.7.2
-scp==0.13.3
-boto3==1.17.9
-# Local prerequisites
-pygame==2.0.1
-tensorboard==2.4.1
-protobuf==3.20.*
+# Python 3.12. Install ppo_implementation/ppo_requirements.txt (PyTorch) first.
+ray[rllib]==2.61.0
+carla==0.9.16
+gymnasium==1.2.2
+numpy==1.26.4  # tested with NumPy 1
+pyarrow==23.0.1  # newer versions need NumPy 2
+opencv-python==4.11.0.86
+psutil==7.2.2
+pygame==2.6.1
+PyYAML==6.0.5
+tensorboard==2.22.0
+# Only for the scripts in aws/, which use CARLA 0.9.11 and Ray 1.1.0:
+# paramiko==2.7.2
+# scp==0.13.3
+# boto3==1.17.9

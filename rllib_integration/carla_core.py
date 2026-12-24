@@ -15,6 +15,8 @@ from rllib_integration.sensors.factory import SensorFactory
 from rllib_integration.helper import join_dicts
 from rllib_integration.dynamic_weather import Weather
 
+IS_WINDOWS = os.name == "nt"
+
 BASE_CORE_CONFIG = {
     "host": "localhost",  # Client host
     "timeout": 10.0,  # Timeout of the client
@@ -33,8 +35,31 @@ def is_used(port):
     """Checks whether or not a port is used"""
     return port in [conn.laddr.port for conn in psutil.net_connections()]
 
+def kill_started_servers_windows():
+    """
+    Kill the CARLA servers that were started by this program.
+    Ray starts the servers from its own worker processes, so they are recognised by their folder,
+    their port argument and by being newer than this process.
+    """
+    carla_root = os.path.normcase(os.path.abspath(os.environ["CARLA_ROOT"])) + os.sep
+    program_start = psutil.Process().create_time()
+
+    for process in psutil.process_iter():
+        try:
+            if ("carla" in process.name().lower()
+                    and process.create_time() >= program_start
+                    and os.path.normcase(process.exe()).startswith(carla_root)
+                    and any("--carla-rpc-port=" in arg for arg in process.cmdline())):
+                process.kill()
+        except (psutil.NoSuchProcess, psutil.AccessDenied):
+            pass
+
 def kill_all_servers():
-    """Kill all PIDs that start with Carla"""
+    """Kill all PIDs that start with Carla (on Windows, only the servers started by this program)"""
+    if IS_WINDOWS:
+        kill_started_servers_windows()
+        return
+
     processes = [p for p in psutil.process_iter() if "carla" in p.name().lower()]
     for process in processes:
         os.kill(process.pid, signal.SIGKILL)
@@ -51,6 +76,7 @@ class CarlaCore:
         self.world = None
         self.map = None
         self.hero = None
+        self.spectator = None
         self.dynamic_weather = False
         self.elapsed_time = 0.0
         self.speed_factor = 1.0
@@ -78,6 +104,10 @@ class CarlaCore:
             self.server_port += 2
             uses_server_port = is_used(self.server_port)
             uses_stream_port = is_used(self.server_port+1)
+
+        if IS_WINDOWS:
+            self.start_server_windows()
+            return
 
         if self.config["show_display"]:
             server_command = [
@@ -107,6 +137,33 @@ class CarlaCore:
             stdout=open(os.devnull, "w"),
         )
 
+    def start_server_windows(self):
+        """Start the Windows version of the server"""
+        server_command = [os.path.join(os.environ["CARLA_ROOT"], "CarlaUE4.exe")]
+
+        if self.config["show_display"]:
+            server_command += [
+                "-windowed",
+                "-ResX={}".format(self.config["resolution_x"]),
+                "-ResY={}".format(self.config["resolution_y"]),
+            ]
+        else:
+            server_command += ["-RenderOffScreen"]
+
+        server_command += [
+            "--carla-rpc-port={}".format(self.server_port),
+            "-quality-level={}".format(self.config["quality_level"])
+        ]
+
+        print(" ".join(server_command))
+        subprocess.Popen(server_command, stdout=subprocess.DEVNULL)
+
+        # A client that connects too early waits for its whole timeout, so wait for the port first
+        for _ in range(120):
+            if is_used(self.server_port):
+                break
+            time.sleep(1)
+
     def connect_client(self):
         """Connect to the client"""
 
@@ -134,12 +191,16 @@ class CarlaCore:
     def setup_experiment(self, experiment_config):
         """Initialize the hero and sensors"""
 
-        self.world = self.client.load_world(
-            map_name = random.choice(experiment_config["town"]),
-            reset_settings = False,
-            map_layers = carla.MapLayer.All if self.config["enable_map_assets"] else carla.MapLayer.NONE)
+        # Loading a town is slow, so it is skipped when the server has just opened the right one
+        town = random.choice(experiment_config["town"])
+        if self.world.get_map().name.split("/")[-1] != town or not self.config["enable_map_assets"]:
+            self.world = self.client.load_world(
+                map_name = town,
+                reset_settings = False,
+                map_layers = carla.MapLayer.All if self.config["enable_map_assets"] else carla.MapLayer.NONE)
 
         self.map = self.world.get_map()
+        self.spectator = None
 
         # Choose the weather of the simulation
 
@@ -153,7 +214,7 @@ class CarlaCore:
         self.tm_port = self.server_port // 10 + self.server_port % 10
         while is_used(self.tm_port):
             print("Traffic manager's port " + str(self.tm_port) + " is already being used. Checking the next one")
-            tm_port += 1
+            self.tm_port += 1
         print("Traffic manager connected to port " + str(self.tm_port))
 
         self.traffic_manager = self.client.get_trafficmanager(self.tm_port)
@@ -211,7 +272,7 @@ class CarlaCore:
             self.hero.destroy()
             self.hero = None
 
-        random.shuffle(spawn_points, random.random)
+        random.shuffle(spawn_points)
         for i in range(0,len(spawn_points)):
             next_spawn_point = spawn_points[i % len(spawn_points)]
             self.hero = self.world.try_spawn_actor(self.hero_blueprints, next_spawn_point)
@@ -328,7 +389,7 @@ class CarlaCore:
         self.world.tick()
 
         # Move the spectator
-        if self.config["enable_rendering"]:
+        if self.config["enable_rendering"] and self.config["show_display"]:
             self.set_spectator_camera_view()
 
         if self.dynamic_weather:
@@ -356,7 +417,8 @@ class CarlaCore:
         server_view_pitch = transform.rotation.pitch
 
         # Get the spectator and place it on the desired position
-        self.spectator = self.world.get_spectator()
+        if self.spectator is None:
+            self.spectator = self.world.get_spectator()
         self.spectator.set_transform(
             carla.Transform(
                 carla.Location(x=server_view_x, y=server_view_y, z=server_view_z),

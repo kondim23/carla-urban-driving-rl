@@ -3,58 +3,51 @@
 """PPO Algorithm. Tested with CARLA.
 You can visualize experiment results in ~/ray_results using TensorBoard.
 """
-from __future__ import print_function
-
 import argparse
 import os
-import yaml
 
 import ray
 from ray import tune
+from ray.rllib.algorithms.ppo import PPO
 
-from rllib_integration.carla_env import CarlaEnv
 from rllib_integration.carla_core import kill_all_servers
-
 from rllib_integration.helper import get_checkpoint, launch_tensorboard
 
-from ppo_implementation.ppo_experiment import PPOExperiment
-from ppo_implementation.ppo_callbacks import PPOCallbacks
-from ppo_implementation.ppo_trainer import CustomPPOTrainer
-
-# Set the experiment to EXPERIMENT_CLASS so that it is passed to the configuration
-EXPERIMENT_CLASS = PPOExperiment
+from ppo_implementation.ppo_settings import build_config, load_network, load_settings
 
 
 def run(args):
     try:
-        ray.init(address= "auto" if args.auto else None)
-        tune.run(CustomPPOTrainer,
-                 name=args.name,
-                 local_dir=args.directory,
-                 stop={"perf/ram_util_percent": 85.0},
-                 checkpoint_freq=1,
-                 checkpoint_at_end=True,
-                 restore=get_checkpoint(args.name, args.directory,
-                                        args.restore, args.overwrite),
-                 config=args.config,
-                 queue_trials=True)
+        stop = {"perf/ram_util_percent": args.ram_limit}
+        if args.stop_iters is not None:
+            stop["training_iteration"] = args.stop_iters
+
+        checkpoint = get_checkpoint(args.name, args.directory, args.restore, args.overwrite)
+        if checkpoint is not None:
+            load_network(checkpoint, args.settings)  # stops here if the checkpoint does not fit
+            args.config.callbacks(
+                on_algorithm_init=lambda algorithm, **kwargs: algorithm.restore_from_path(checkpoint))
+
+        ray.init(address="auto" if args.auto else None, **args.settings.get("ray", {}))
+        results = tune.Tuner(
+            PPO,
+            param_space=args.config,
+            run_config=tune.RunConfig(
+                name=args.name,
+                storage_path=args.directory,
+                stop=stop,
+                checkpoint_config=tune.CheckpointConfig(
+                    checkpoint_frequency=1,
+                    checkpoint_at_end=True),
+            ),
+        ).fit()
+
+        if results.errors:
+            raise results.errors[0]
 
     finally:
         kill_all_servers()
         ray.shutdown()
-
-
-def parse_config(args):
-    """
-    Parses the .yaml configuration file into a readable dictionary
-    """
-    with open(args.configuration_file) as f:
-        config = yaml.load(f, Loader=yaml.FullLoader)
-        config["env"] = CarlaEnv
-        config["env_config"]["experiment"]["type"] = EXPERIMENT_CLASS
-        config["callbacks"] = PPOCallbacks
-
-    return config
 
 
 def main():
@@ -85,10 +78,22 @@ def main():
                            action="store_true",
                            default=False,
                            help="Flag to use auto address")
+    argparser.add_argument("--ram-limit",
+                           metavar="PERCENT",
+                           type=float,
+                           default=85.0,
+                           help="Stop when this percentage of the RAM is in use (default: 85)")
+    argparser.add_argument("--stop-iters",
+                           metavar="N",
+                           type=int,
+                           default=None,
+                           help="Stop after N training iterations (default: no limit)")
 
 
     args = argparser.parse_args()
-    args.config = parse_config(args)
+    args.directory = os.path.abspath(args.directory)
+    args.settings = load_settings(args.configuration_file)
+    args.config = build_config(args.settings)
 
     if not args.tboff:
         launch_tensorboard(logdir=os.path.join(args.directory, args.name),

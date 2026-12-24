@@ -1,0 +1,23 @@
+# Settings for one computer with one small GPU. Everything that is not here comes from the base file.
+base: "ppo_config.yaml"
+
+ray:
+  include_dashboard: False
+  object_store_memory: 300000000  # bytes. The default reserves 30% of the RAM
+
+env_runners:
+  num_env_runners: 0  # 0: the simulator is used by the main process
+  num_gpus_per_env_runner: 0
+
+training:
+  lr: 0.00005  # small steps: with 0.0025, the network gets invalid numbers (NaN)
+
+env_config:
+  carla:
+    timeout: 120.0  # loading a town for the first time can take more than 30 seconds
+  experiment:
+    background_activity:
+      n_vehicles: 30
+    town: ["Town05_Opt"]
+    others:
+      max_time_episode: 200

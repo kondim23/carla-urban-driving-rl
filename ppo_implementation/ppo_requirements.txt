@@ -1,2 +1,3 @@
-torch==1.7.1
-torchvision==0.8.2
+# CUDA 12.6 build: the last one that supports older NVIDIA cards, such as the GTX 10 series
+--index-url https://download.pytorch.org/whl/cu126
+torch==2.14.1+cu126
