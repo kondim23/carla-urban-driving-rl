@@ -1,19 +1,27 @@
 #!/usr/bin/env python
 
-"""Checks how actions become throttle, brake and steering. It does not need the simulator.
+"""Checks the actions, the pictures that the network gets and the saves. It does not need the simulator.
 
 Use:  python -m unittest tests.test_actions
 """
+import os
+import tempfile
 import unittest
 from types import SimpleNamespace
 
+import gymnasium as gym
 import numpy as np
 import torch
 from torch import nn
 from gymnasium.spaces import Box
 
 from ppo_implementation.ppo_experiment import PPOExperiment
-from ppo_implementation.ppo_model import PPOModel, split_classes
+from ppo_implementation.ppo_model import PPOModel
+from ppo_implementation.ppo_pictures import (
+    GROUP_OF_CLASS, NUM_LAYERS, StackPictures, pack_classes, share_table, unpack_layers)
+from ppo_inference_ray import LastPictures
+from ray.rllib.env.single_agent_episode import SingleAgentEpisode
+from rllib_integration.helper import find_latest_checkpoint
 
 
 def control(pedals, action):
@@ -45,12 +53,12 @@ class TestCameras(unittest.TestCase):
             others = {"framestack": 4, "max_time_idle": 600, "max_time_episode": 6400}
             experiment = PPOExperiment({"hero": {"sensors": sensors}, "others": others})
             experiment.reset()
-            self.assertEqual(experiment.get_observation_space().shape, (8, 8, 4 * count))
+            self.assertEqual(experiment.get_observation_space().shape, (count, 8, 8))
 
             data = {name: (0, np.full((8, 8, 1), i, np.uint8)) for i, name in enumerate(names[:count])}
             images, _ = experiment.get_observation(data)
-            self.assertEqual(images.shape, (8, 8, 4 * count))
-            self.assertEqual(list(images[0, 0, :count]), list(range(count))[::-1])
+            self.assertEqual(images.shape, (count, 8, 8))
+            self.assertEqual(list(images[:, 0, 0]), list(range(count))[::-1])
 
 
 class TestCollisions(unittest.TestCase):
@@ -83,7 +91,8 @@ class TestSpeedInput(unittest.TestCase):
         filters = [[4, [5, 5], 4], [8, [5, 5], 4], [16, [3, 3], 1]]
         torch.manual_seed(0)
         model = PPOModel(observation_space=experiment.get_observation_space(),
-                         action_space=experiment.get_action_space(), model_config={"conv_filters": filters})
+                         action_space=experiment.get_action_space(), model_config={"conv_filters": filters, "num_frames": 4})
+        observation = LastPictures(4).reset(observation)
         batch = {name: torch.from_numpy(value)[None].repeat_interleave(2, 0) for name, value in observation.items()}
         batch["speed"][1] = 0.0
         output = model.run(model.policy_net, batch)
@@ -94,27 +103,96 @@ class TestSpeedInput(unittest.TestCase):
         camera = {"type": "sensor.camera.semantic_segmentation", "image_size_x": 36, "image_size_y": 36}
         others = {"framestack": 4, "max_time_idle": 600, "max_time_episode": 6400}
         experiment = PPOExperiment({"hero": {"sensors": {"cam": camera}}, "others": others})
-        self.assertEqual(experiment.get_observation_space().shape, (36, 36, 4))
+        self.assertEqual(experiment.get_observation_space().shape, (1, 36, 36))
 
 
 class TestClassLayers(unittest.TestCase):
-    def test_split_classes(self):
-        table = PPOModel(
-            observation_space=Box(0, 255, (36, 36, 2), np.uint8), action_space=Box(-1.0, 1.0, (2,)),
-            model_config={"conv_filters": [[4, [5, 5], 2], [8, [5, 5], 4], [16, [3, 3], 1]],
-                          "class_layers": True}).class_table
-        images = torch.ones((1, 2, 4, 4), dtype=torch.uint8)  # road
+    def test_groups(self):
+        self.assertEqual([int(GROUP_OF_CLASS[i]) for i in (0, 1, 2, 7, 14, 24, 200)], [7, 0, 2, 4, 3, 1, 7])
+
+    def test_layers(self):
+        images = np.ones((1, 2, 4, 4), dtype=np.uint8)  # road
         images[0, 1, :, 1] = 24  # a line of one pixel in the second image
-        layers = split_classes(images, table)
+        layers = unpack_layers(torch.from_numpy(pack_classes(images)), share_table())
         self.assertEqual(layers.shape, (1, 16, 2, 2))
-        self.assertTrue(torch.allclose(layers.reshape(8, 2, 2, 2).sum(0), torch.ones(2, 2, 2)))
         self.assertEqual(layers[0, 0].tolist(), [[1, 1], [1, 1]])  # road, first image
         self.assertEqual(layers[0, 3].tolist(), [[0.5, 0], [0.5, 0]])  # line, second image
-        images = torch.randint(0, 29, (2, 3, 7, 5), dtype=torch.uint8)  # odd sizes
-        expected = [nn.functional.avg_pool2d((table[images.long()] == i).float(), 2, ceil_mode=True)
-                    for i in range(8)]
-        self.assertTrue(torch.allclose(split_classes(images, table), torch.cat(expected, dim=1)))
-        self.assertEqual([int(table[i]) for i in (0, 1, 2, 7, 14, 24, 200)], [7, 0, 2, 4, 3, 1, 7])
+
+    def test_same_as_the_mean_of_each_group(self):
+        for height, width in ((8, 6), (7, 5), (6, 7)):  # also odd sizes
+            images = np.random.default_rng(0).integers(0, 29, (2, 3, height, width), dtype=np.uint8)
+            groups = torch.from_numpy(GROUP_OF_CLASS[images])
+            expected = torch.cat([nn.functional.avg_pool2d((groups == i).float(), 2, ceil_mode=True)
+                                  for i in range(NUM_LAYERS)], dim=1)
+            packed = torch.from_numpy(pack_classes(images))
+            self.assertTrue(torch.equal(unpack_layers(packed, share_table()), expected))
+            padded = unpack_layers(packed, share_table(), padding=(1, 2, 3, 0))
+            self.assertTrue(torch.equal(padded, nn.functional.pad(expected, (1, 2, 3, 0))))
+
+
+class TestLastPictures(unittest.TestCase):
+    """The last 4 pictures of each step, also when a drive is cut into parts"""
+
+    @staticmethod
+    def picture(value):
+        return {"image": np.full((1, 2, 2), value, np.uint8), "speed": np.array([value], np.float32)}
+
+    def test_actions_and_updates_get_the_same_pictures(self):
+        module = SimpleNamespace(class_table=torch.zeros(1), pictures=None)
+        for cut in range(1, 8):
+            episode = SingleAgentEpisode()
+            episode.add_env_reset(self.picture(0))
+            by_hand, parts = LastPictures(4), []
+            expected, before_action = [by_hand.reset(self.picture(0))["image"]], []
+            for step in range(1, 9):
+                batch = StackPictures(num_frames=4)(rl_module=None, batch={}, episodes=[episode])
+                before_action.append(next(iter(batch["obs"].values()))[0]["image"])
+                episode.add_env_step(self.picture(step), 0, 0.0, terminated=step == 8)
+                expected.append(by_hand.add(self.picture(step))["image"])
+                if step == cut:
+                    parts.append(episode)
+                    episode = episode.cut(len_lookback_buffer=3)
+            parts.append(episode)
+
+            self.assertTrue(np.array_equal(before_action, expected[:8]))
+            for part in parts:
+                part.to_numpy()
+            batch = StackPictures(num_frames=4, for_update=True)(
+                rl_module={"default_policy": module}, batch={}, episodes=parts)
+            rows = np.concatenate([np.concatenate([np.asarray(item["image"]) for item in items])
+                                   for items in batch["obs"].values()])
+            self.assertTrue(np.array_equal(module.pictures.numpy()[rows], expected[:8]))
+
+
+class TestSharedFirstLayer(unittest.TestCase):
+    def test_same_as_two_networks(self):
+        torch.manual_seed(0)
+        box, actions = gym.spaces.Box(0, 28, (1, 36, 36), np.uint8), gym.spaces.Box(-1, 1, (2,), np.float32)
+        image = torch.randint(0, 28, (2, 4, 1, 36, 36), dtype=torch.uint8)
+        for more_inputs in (False, True):
+            space, obs = box, image
+            if more_inputs:
+                space = gym.spaces.Dict({"image": box, "speed": gym.spaces.Box(0, 1, (1,), np.float32)})
+                obs = {"image": image, "speed": torch.rand(2, 1)}
+            model = PPOModel(observation_space=space, action_space=actions, model_config={
+                "conv_filters": [[4, [5, 5], 4], [8, [5, 5], 4], [16, [3, 3], 1]], "num_frames": 4})
+            batch = {"obs": obs, "value_targets": None}
+            out = model._forward_train(batch)
+            values = model.compute_values(batch, out["embeddings"])
+            self.assertTrue(torch.allclose(out["action_dist_inputs"], model.run(model.policy_net, obs), atol=1e-6))
+            self.assertTrue(torch.allclose(values, model.run(model.value_net, obs).squeeze(-1), atol=1e-6))
+
+
+class TestCheckpoints(unittest.TestCase):
+    def test_newest_and_not_highest_number(self):
+        with tempfile.TemporaryDirectory() as folder:
+            for time, name in enumerate(("first/checkpoint_000000", "first/checkpoint_000011",
+                                         "second/checkpoint_000000", "second/checkpoint_000003")):
+                path = os.path.join(folder, name)
+                os.makedirs(path)
+                os.utime(path, (1000 + time, 1000 + time))
+            os.makedirs(os.path.join(folder, "second", "network_000020"))
+            self.assertTrue(find_latest_checkpoint(folder).endswith("second/checkpoint_000003"))
 
 
 if __name__ == "__main__":

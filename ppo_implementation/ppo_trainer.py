@@ -13,10 +13,37 @@ class CustomPPOLearner(PPOTorchLearner):
     PPO with the value loss of RLlib 1.1.0. It limits how far the value moves from its previous
     prediction, so the value function also learns from large errors.
     """
+    def build(self):
+        super().build()
+        self.policy_configs = {}
+
+    def get_policy_config(self, module_id, config):
+        """The same settings without the value loss of RLlib. Copying them is slow, so it is done once"""
+        source, policy_config = self.policy_configs.get(module_id, (None, None))
+        if source is not config:
+            policy_config = config.copy(copy_frozen=False)
+            policy_config.use_critic = False
+            self.policy_configs[module_id] = (config, policy_config)
+        return policy_config
+
+    def apply_gradients(self, gradients_dict):
+        """
+        The same as in RLlib, but with one check for invalid numbers instead of two for each weight,
+        because the program waits for the GPU at each check. RLlib handles all other cases.
+        """
+        gradients = [gradient for gradient in gradients_dict.values() if gradient is not None]
+        if (not gradients or len(gradients) < len(gradients_dict) or self._lr_scheduler_classes is not None
+                or self._grad_scalers is not None
+                or not torch.isfinite(torch.stack(torch._foreach_norm(gradients))).all()):
+            return super().apply_gradients(gradients_dict)
+        for name, gradient in gradients_dict.items():
+            self._params[name].grad = gradient
+        for optimizer in self._optimizer_parameters:
+            optimizer.step()
+
     def compute_loss_for_module(self, *, module_id, config, batch, fwd_out):
         # Policy, KL and entropy losses come from RLlib, without its own value loss
-        policy_config = config.copy(copy_frozen=False)
-        policy_config.use_critic = False
+        policy_config = self.get_policy_config(module_id, config)
         policy_loss = super().compute_loss_for_module(
             module_id=module_id, config=policy_config, batch=batch, fwd_out=fwd_out)
 

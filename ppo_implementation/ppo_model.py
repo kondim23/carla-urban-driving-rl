@@ -11,6 +11,8 @@ from ray.rllib.core.rl_module.apis import InferenceOnlyAPI, ValueFunctionAPI
 from ray.rllib.core.rl_module.torch import TorchRLModule
 from ray.rllib.evaluation.postprocessing import Postprocessing
 
+from ppo_implementation.ppo_pictures import NUM_LAYERS, share_table, unpack_layers
+
 # Number of observations that are converted to float at the same time when no gradients are needed
 VALUE_CHUNK_SIZE = 32
 
@@ -31,39 +33,11 @@ def conv2d(in_channels, out_channels, kernel, stride):
     return layer
 
 
-# Classes of CARLA 0.9.16 that become one layer together. All others are in the last layer
-CLASS_GROUPS = (
-    (1,),  # road
-    (24,),  # road lines
-    (2, 10, 25),  # pavement, terrain, ground
-    (12, 13, 14, 15, 16, 17, 18, 19),  # people and vehicles
-    (7,),  # traffic lights
-    (3, 4, 5, 6, 8, 20, 21, 22, 26, 28),  # buildings, walls, fences, poles, signs and other objects
-    (9,),  # vegetation
-)
-
-
-def split_classes(images, table):
-    """
-    From class numbers [batch, channels, height, width] to one layer per group, with half the height and
-    width. Each value is the share of the 2x2 pixels that belong to the group, so thin lines stay visible.
-    """
-    height, width = images.shape[-2:]
-    if height % 2 or width % 2:  # repeat the last row or column
-        images = nn.functional.pad(images.float(), (0, width % 2, 0, height % 2), mode="replicate")
-    # Counts the pixels of all groups at once: each group has its own 3 bits of one number
-    codes = torch.bitwise_left_shift(torch.ones_like(table, dtype=torch.int32), 3 * table.int())
-    counts = codes[images.int()]
-    counts = counts[:, :, 0::2] + counts[:, :, 1::2]
-    counts = counts[..., 0::2] + counts[..., 1::2]
-    layers = [(counts >> 3 * i) & 7 for i in range(len(CLASS_GROUPS) + 1)]
-    return torch.cat(layers, dim=1).float() / 4
-
-
 def build_network(obs_shape, conv_filters, num_outputs):
     """
     The network of the thesis, built like the VisionNetwork of RLlib 1.1.0: 'same' padding
     and ReLU after each convolution, no padding in the last one, and a 1x1 convolution as output.
+    The images already have the padding of the first layer, so that both networks can share them.
     """
     height, width, in_channels = obs_shape
     in_size = [height, width]
@@ -71,7 +45,8 @@ def build_network(obs_shape, conv_filters, num_outputs):
 
     for out_channels, kernel, stride in conv_filters[:-1]:
         padding, in_size = same_padding(in_size, kernel, stride)
-        layers += [nn.ZeroPad2d(padding), conv2d(in_channels, out_channels, kernel, stride), nn.ReLU()]
+        pad = nn.ZeroPad2d(padding) if layers else nn.Identity()
+        layers += [pad, conv2d(in_channels, out_channels, kernel, stride), nn.ReLU()]
         in_channels = out_channels
 
     out_channels, kernel, stride = conv_filters[-1]
@@ -106,10 +81,9 @@ class PPOModel(TorchRLModule, InferenceOnlyAPI, ValueFunctionAPI):
                                  if name in self.observation_space.spaces]
         conv_filters = self.model_config["conv_filters"]
         self.class_layers = self.model_config.get("class_layers", False)
-        table = torch.full((256,), len(CLASS_GROUPS), dtype=torch.uint8)
-        for i, classes in enumerate(CLASS_GROUPS):
-            table[list(classes)] = i
-        self.register_buffer("class_table", table, persistent=False)
+        self.num_frames = self.model_config["num_frames"]
+        self.register_buffer("class_table", share_table(), persistent=False)
+        self.pictures = None  # all pictures of one update, see StackPictures
         num_actions = self.action_space.shape[0]
 
         # The policy returns the mean and the logarithm of the standard deviation of each action
@@ -125,6 +99,8 @@ class PPOModel(TorchRLModule, InferenceOnlyAPI, ValueFunctionAPI):
             self.value_net = build_network(obs_shape, conv_filters, 1)
             output = self.policy_net[-2]
 
+        self.padding = same_padding(obs_shape[:2], *conv_filters[0][1:])[0]
+
         # Optional start value of the first action (throttle, or the single pedal). Training can change it
         with torch.no_grad():
             output.bias[0] += self.model_config.get("initial_pedal", 0.0)
@@ -133,23 +109,24 @@ class PPOModel(TorchRLModule, InferenceOnlyAPI, ValueFunctionAPI):
         return ["value_net"]
 
     def get_input_shape(self, shape):
-        height, width, channels = shape
-        if self.class_layers:
-            return math.ceil(height / 2), math.ceil(width / 2), channels * (len(CLASS_GROUPS) + 1)
-        return shape
+        cameras, height, width = shape
+        channels = self.num_frames * cameras
+        return height, width, channels * NUM_LAYERS if self.class_layers else channels
 
     def prepare(self, images):
-        """From [batch, height, width, channels] to [batch, channels, height, width]"""
-        images = images.permute(0, 3, 1, 2)
+        """
+        From [batch, frames, cameras, height, width], or only the row numbers [batch, frames] of the
+        pictures, to the padded input of the networks [batch, channels, height, width]
+        """
+        if images.ndim == 2:
+            images = self.pictures[images]
+        images = images.flatten(1, 2)  # oldest frame first
         if self.class_layers:
-            with torch.no_grad():
-                return split_classes(images, self.class_table)
-        return images.float()  # the class numbers, not scaled
+            return unpack_layers(images, self.class_table, self.padding)
+        return nn.functional.pad(images.float(), self.padding)  # the class numbers, not scaled
 
-    def run(self, network, obs, images=None):
-        """images: the result of prepare(), if it is already there"""
-        if images is None:
-            images = self.prepare(obs["image"] if self.extra_inputs else obs)
+    def run(self, network, obs):
+        images = self.prepare(obs["image"] if self.extra_inputs else obs)
         if self.extra_inputs:
             extra = torch.cat([obs[name].float() for name in self.extra_inputs], dim=1)
             return network(images, extra)
@@ -159,10 +136,31 @@ class PPOModel(TorchRLModule, InferenceOnlyAPI, ValueFunctionAPI):
         return {Columns.ACTION_DIST_INPUTS: self.run(self.policy_net, batch[Columns.OBS])}
 
     def _forward_train(self, batch, **kwargs):
-        # Both networks get the same images: prepare them once
+        # Both networks get the same images. One convolution with the filters of both gives the same
+        # numbers as two, but reads the images only once. This is the slowest layer
         obs = batch[Columns.OBS]
         images = self.prepare(obs["image"] if self.extra_inputs else obs)
-        return {Columns.ACTION_DIST_INPUTS: self.run(self.policy_net, obs, images), Columns.EMBEDDINGS: images}
+        first = [self.get_layers(network)[1] for network in (self.policy_net, self.value_net)]
+        policy, value = nn.functional.conv2d(
+            images,
+            torch.cat([layer.weight for layer in first]),
+            torch.cat([layer.bias for layer in first]),
+            stride=first[0].stride,
+        ).split(first[0].out_channels, dim=1)
+        return {Columns.ACTION_DIST_INPUTS: self.run_after_first(self.policy_net, obs, policy),
+                Columns.EMBEDDINGS: value}
+
+    @staticmethod
+    def get_layers(network):
+        return network.features if isinstance(network, CommandNetwork) else network
+
+    def run_after_first(self, network, obs, first):
+        """The rest of a network, from the result of its first convolution"""
+        rest = self.get_layers(network)[2:](first)
+        if not self.extra_inputs:
+            return rest
+        extra = torch.cat([obs[name].float() for name in self.extra_inputs], dim=1)
+        return network.output(torch.cat([rest, extra[:, :, None, None]], dim=1)).flatten(1)
 
     def split(self, obs):
         if self.extra_inputs:
@@ -174,7 +172,9 @@ class PPOModel(TorchRLModule, InferenceOnlyAPI, ValueFunctionAPI):
         obs = batch[Columns.OBS]
 
         if Postprocessing.VALUE_TARGETS in batch:
-            return self.run(self.value_net, obs, embeddings).squeeze(-1)
+            if embeddings is None:
+                return self.run(self.value_net, obs).squeeze(-1)
+            return self.run_after_first(self.value_net, obs, embeddings).squeeze(-1)
 
         # No targets yet: RLlib is computing them for whole episodes, before the update. This needs
         # no gradients. The values are kept in the batch, because the value loss clips around them.

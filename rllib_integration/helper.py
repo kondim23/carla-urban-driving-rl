@@ -46,10 +46,11 @@ def join_dicts(d, u):
 
 def find_latest_checkpoint(directory):
     """
-    Finds the latest checkpoint, based on how RLLib creates and names them.
+    Finds the checkpoint that was saved last. The numbers of the folders do not tell this: with Tune,
+    a restored training counts from 0 again.
     """
     start = directory
-    max_checkpoint_int = -1
+    latest = (-1, -1)
     checkpoint_path = ""
 
     # 1st layer: Check for the different run folders
@@ -59,13 +60,14 @@ def find_latest_checkpoint(directory):
 
             # 2nd layer: Check all the checkpoint folders
             for c in os.listdir(temp):
-                if "checkpoint_" in c:
+                if c.startswith("checkpoint_"):
 
                     # 3rd layer: Get the most recent checkpoint
                     checkpoint_int = int(''.join([n for n in c
                                                   if n.isdigit()]))
-                    if checkpoint_int > max_checkpoint_int:
-                        max_checkpoint_int = checkpoint_int
+                    saved = (os.path.getmtime(temp + "/" + c), checkpoint_int)
+                    if saved > latest:
+                        latest = saved
                         checkpoint_path = temp + "/" + c
 
     if not checkpoint_path:

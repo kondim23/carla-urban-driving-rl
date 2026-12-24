@@ -3,7 +3,8 @@ base: "ppo_config.yaml"
 
 ray:
   include_dashboard: False
-  object_store_memory: 300000000  # bytes. The default reserves 30% of the RAM
+  num_cpus: 1  # Ray starts one helper program for each. Everything runs in the main process
+  object_store_memory: 80000000  # bytes. The default reserves 30% of the RAM
 
 env_runners:
   num_env_runners: 0  # 0: the simulator is used by the main process

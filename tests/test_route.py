@@ -13,8 +13,9 @@ from unittest import mock
 import carla
 import numpy as np
 import torch
+from torch import nn
 
-from ppo_implementation.ppo_model import CommandNetwork
+from ppo_implementation.ppo_model import CommandNetwork, same_padding
 from ppo_implementation.ppo_reward import RewardV2
 from ppo_implementation.ppo_route import COMMANDS, Route, get_command
 
@@ -147,7 +148,8 @@ class TestRoute(unittest.TestCase):
         torch.manual_seed(0)
         filters = [[4, [5, 5], 4], [8, [5, 5], 4], [16, [3, 3], 1]]
         network = CommandNetwork((36, 36, 12), filters, len(COMMANDS), 4)
-        image = torch.randint(0, 28, (2, 12, 36, 36)).float()
+        padding, _ = same_padding((36, 36), [5, 5], 4)
+        image = nn.functional.pad(torch.randint(0, 28, (2, 12, 36, 36)).float(), padding)
         left, right = torch.eye(4)[[1, 1]], torch.eye(4)[[2, 2]]
         self.assertEqual(network(image, left).shape, (2, 4))
         self.assertFalse(torch.allclose(network(image, left), network(image, right)))

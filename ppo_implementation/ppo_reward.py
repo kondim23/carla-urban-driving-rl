@@ -26,6 +26,7 @@ MAX_SPEED = 20.0  # km/h, on a free road
 LOOK_AHEAD = 20.0  # m
 STOP_GAP = 2.0  # m, free space that should be left to an obstacle or a stop line
 BRAKING = 3.0  # m/s2, comfortable braking
+LONGEST_VEHICLE = 20.0  # m, more than any vehicle of CARLA. Only skips the ones far away
 CORRIDOR_MARGIN = 0.3  # m, added on each side of the car
 RECOVERY_STEPS = 200  # 10 seconds to come back to the lane
 STEADY_STEPS = 20  # 1 second in the lane, then the time starts again
@@ -66,6 +67,7 @@ class RewardV2:
         self.steady_steps = 0
         self.missed_turn = False
         self.route = None  # optional, see ppo_route.py
+        self.obstacle_gap = None
         self.target = MAX_SPEED
 
     def is_waiting(self):
@@ -139,6 +141,12 @@ class RewardV2:
         points.append(points[-1] + LOOK_AHEAD * direction / np.linalg.norm(direction))
         return np.array(points)
 
+    def find_obstacles(self, core):
+        """Optional: the slowest part of the reward of this step, while the images are still on their way"""
+        if self.rules["obstacles"]:
+            path = self.route.get_path(LOOK_AHEAD)
+            self.obstacle_gap = min(self.get_vehicle_gap(core, path), self.get_red_light_gap(core, path))
+
     def get_vehicle_gap(self, core, path):
         """Free space in front of the car until the nearest vehicle on its path"""
         hero = core.hero
@@ -148,7 +156,10 @@ class RewardV2:
         gap = math.inf
 
         for vehicle in core.npc_vehicles:
-            location = flat(vehicle.get_location())
+            location = vehicle.get_location()
+            if math.hypot(location.x - position[0], location.y - position[1]) > LOOK_AHEAD + LONGEST_VEHICLE:
+                continue
+            location = flat(location)
             extent = vehicle.bounding_box.extent
             if np.linalg.norm(location - position) > LOOK_AHEAD + 2 * extent.x:
                 continue
@@ -258,7 +269,9 @@ class RewardV2:
         path = (self.get_path(location, heading, waypoint) if self.route is None
                 else self.route.get_path(LOOK_AHEAD))
         if self.rules["obstacles"]:
-            gap = min(self.get_vehicle_gap(core, path), self.get_red_light_gap(core, path))
+            gap, self.obstacle_gap = self.obstacle_gap, None
+            if gap is None:
+                gap = min(self.get_vehicle_gap(core, path), self.get_red_light_gap(core, path))
             self.target = target_speed(gap)
         else:
             self.target = self.get_thesis_target(core, location, flat_heading)

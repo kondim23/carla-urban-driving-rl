@@ -13,6 +13,7 @@ from ray.rllib.algorithms.ppo import PPO
 from rllib_integration.carla_core import kill_all_servers
 from rllib_integration.helper import get_checkpoint, launch_tensorboard
 
+from ppo_implementation.ppo_local_run import run_local
 from ppo_implementation.ppo_settings import build_config, load_network, load_settings
 
 
@@ -25,10 +26,18 @@ def run(args):
         checkpoint = get_checkpoint(args.name, args.directory, args.restore, args.overwrite)
         if checkpoint is not None:
             load_network(checkpoint, args.settings)  # stops here if the checkpoint does not fit
+
+        if not args.auto:
+            ray.init(**args.settings.get("ray", {}))
+            run_local(args.config, os.path.join(args.directory, args.name), checkpoint, stop,
+                      args.keep_checkpoints, args.network_frequency)
+            return
+
+        if checkpoint is not None:
             args.config.callbacks(
                 on_algorithm_init=lambda algorithm, **kwargs: algorithm.restore_from_path(checkpoint))
 
-        ray.init(address="auto" if args.auto else None, **args.settings.get("ray", {}))
+        ray.init(address="auto", **args.settings.get("ray", {}))
         results = tune.Tuner(
             PPO,
             param_space=args.config,
@@ -87,7 +96,17 @@ def main():
                            metavar="N",
                            type=int,
                            default=None,
-                           help="Stop after N training iterations (default: no limit)")
+                           help="Stop after N training iterations, with the ones of a restored run (default: no limit)")
+    argparser.add_argument("--keep-checkpoints",
+                           metavar="N",
+                           type=int,
+                           default=2,
+                           help="Keep the newest N full checkpoints of a local run (default: 2)")
+    argparser.add_argument("--network-frequency",
+                           metavar="N",
+                           type=int,
+                           default=5,
+                           help="Save the network for test drives every N iterations of a local run (default: 5)")
 
 
     args = argparser.parse_args()

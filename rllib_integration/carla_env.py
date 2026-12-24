@@ -31,8 +31,7 @@ class CarlaEnv(gym.Env):
         self.experiment.reset()
 
         # Tick once and get the observations
-        sensor_data = self.core.tick(None)
-        self.experiment.update(self.core)
+        sensor_data = self.core.tick(None, meanwhile=lambda: self.experiment.update(self.core))
         observation, info = self.experiment.get_observation(sensor_data)
 
         return observation, info
@@ -41,9 +40,8 @@ class CarlaEnv(gym.Env):
         """Computes one tick of the environment in order to return the new observation,
         as well as the rewards"""
         control = self.experiment.compute_action(action)
-        sensor_data = self.core.tick(control)
+        sensor_data = self.core.tick(control, meanwhile=lambda: self.experiment.update(self.core))
 
-        self.experiment.update(self.core)
         observation, info = self.experiment.get_observation(sensor_data)
         done = self.experiment.get_done_status(observation, self.core)
         reward = self.experiment.compute_reward(observation, self.core)

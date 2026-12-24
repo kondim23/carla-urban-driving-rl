@@ -7,8 +7,8 @@ from gymnasium.spaces import Box, Dict
 import carla
 
 from rllib_integration.base_experiment import BaseExperiment
-from rllib_integration.helper import post_process_image
 
+from ppo_implementation.ppo_pictures import MAX_PACKED, pack_classes
 from ppo_implementation.ppo_reward import LIGHTS, RewardV2
 from ppo_implementation.ppo_route import COMMANDS, Route
 
@@ -21,7 +21,7 @@ class PPOExperiment(BaseExperiment):
     def __init__(self, config={}):
         super().__init__(config)  # Creates a self.config with the experiment configuration
 
-        self.frame_stack = self.config["others"]["framestack"]
+        self.pack_images = self.config["others"].get("pack_images", False)  # see ppo_pictures.py
         self.max_time_idle = self.config["others"]["max_time_idle"]
         self.max_time_episode = self.config["others"]["max_time_episode"]
         self.allowed_types = [carla.LaneType.Driving, carla.LaneType.Parking]
@@ -62,6 +62,7 @@ class PPOExperiment(BaseExperiment):
             self.reward_v2.update_route(core)
         if self.use_light:
             self.current_light = self.reward_v2.get_light_vector(core)
+        self.reward_v2.find_obstacles(core)
 
     def reset(self):
         """Called at the beginning and each time the simulation is reset"""
@@ -83,9 +84,6 @@ class PPOExperiment(BaseExperiment):
         self.last_velocity = 0
         self.current_speed = 0.0  # km/h, from the same simulation step as the images
 
-        # Sensor stack
-        self.last_images = None
-
         self.last_heading_deviation = 0
 
     def get_action_space(self):
@@ -100,18 +98,14 @@ class PPOExperiment(BaseExperiment):
             ) #action space defining velocity [0.0,1.0], steering [-1.0,1.0] and braking [0.0,1.0]
 
     def get_observation_space(self):
-        num_of_channels = 1  # the class of each pixel
-        count_of_cameras = len(self.cameras)
-        image_space = Box(
-            low=0,
-            high=255,
-            shape=(
-                self.config["hero"]["sensors"][self.cameras[0]]["image_size_x"],
-                self.config["hero"]["sensors"][self.cameras[0]]["image_size_y"],
-                num_of_channels * count_of_cameras * self.frame_stack,
-            ),
-            dtype=np.uint8,
-        ) #observations of shape [image_size_x, image_size_y, num_of_channels * count_of_cameras * frame_stack]
+        # Only the live images, [cameras, height, width]: ppo_pictures.py adds the last frames
+        sensor = self.config["hero"]["sensors"][self.cameras[0]]
+        height, width = sensor["image_size_y"], sensor["image_size_x"]
+        if self.pack_images:
+            shape = (len(self.cameras), math.ceil(height / 2), math.ceil(width / 2))
+            image_space = Box(low=0, high=MAX_PACKED, shape=shape, dtype=np.int16)
+        else:  # the class of each pixel
+            image_space = Box(low=0, high=255, shape=(len(self.cameras), height, width), dtype=np.uint8)
         # Optional inputs next to the image: next direction of the route, next traffic light, speed
         spaces = {"image": image_space}
         if self.use_route:
@@ -153,18 +147,9 @@ class PPOExperiment(BaseExperiment):
         """
 
         #live frame of each camera
-        image = np.concatenate([
-            sensor_data[camera][1]
-            for camera in self.cameras
-        ], axis=2)
-
-        #oldest frame first, live frame last. The first observation repeats the live frame
-        if self.last_images is None:
-            images = np.concatenate([image] * self.frame_stack, axis=2)
-        else:
-            images = np.concatenate([self.last_images[:, :, image.shape[2]:], image], axis=2)
-
-        self.last_images = images
+        images = np.stack([sensor_data[camera][1][:, :, 0] for camera in self.cameras])
+        if self.pack_images:
+            images = pack_classes(images)
 
         #identify collision if any
         self.collision = "collision" in sensor_data.keys()

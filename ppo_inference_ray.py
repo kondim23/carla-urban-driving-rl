@@ -2,6 +2,7 @@
 
 import argparse
 import time
+from collections import deque
 
 import numpy as np
 import torch
@@ -18,6 +19,26 @@ def load_model(checkpoint, settings):
     """Loads only the network from a checkpoint of the training"""
     device = "cuda" if torch.cuda.is_available() else "cpu"
     return load_network(checkpoint, settings).to(device).eval(), device
+
+
+class LastPictures:
+    """Adds the last pictures of a drive to the newest ones. At the start, the first one is repeated"""
+
+    def __init__(self, num_frames):
+        self.num_frames = num_frames
+
+    def reset(self, obs):
+        self.images = deque([self.get_image(obs)] * (self.num_frames - 1), maxlen=self.num_frames)
+        return self.add(obs)
+
+    def add(self, obs):
+        self.images.append(self.get_image(obs))
+        images = np.stack(self.images)
+        return {**obs, "image": images} if isinstance(obs, dict) else images
+
+    @staticmethod
+    def get_image(obs):
+        return obs["image"] if isinstance(obs, dict) else obs
 
 
 def compute_action(model, device, obs, action_space):
@@ -56,16 +77,18 @@ def main():
 
         # Initalize the CARLA environment
         env = CarlaEnv(settings["env_config"])
-        obs, _ = env.reset()
+        pictures = LastPictures(settings["model"]["num_frames"])
+        obs = pictures.reset(env.reset()[0])
 
         start, steps = time.time(), 0
         while args.seconds is None or time.time() - start < args.seconds:
             action = compute_action(model, device, obs, env.action_space)
             obs, _, terminated, truncated, _ = env.step(action)
+            obs = pictures.add(obs)
             steps += 1
 
             if terminated or truncated:
-                obs, _ = env.reset()
+                obs = pictures.reset(env.reset()[0])
 
         print("{} steps in {:.0f} seconds".format(steps, time.time() - start))
 

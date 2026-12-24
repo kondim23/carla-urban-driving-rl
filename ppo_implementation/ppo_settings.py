@@ -13,8 +13,10 @@ from rllib_integration.carla_env import CarlaEnv
 from rllib_integration.helper import join_dicts
 
 from ppo_implementation.ppo_callbacks import PPOCallbacks
+from ppo_implementation.ppo_env_runner import PPOEnvRunner
 from ppo_implementation.ppo_experiment import PPOExperiment
 from ppo_implementation.ppo_model import PPOModel
+from ppo_implementation.ppo_pictures import StackPictures
 from ppo_implementation.ppo_trainer import CustomPPOLearner
 
 
@@ -31,18 +33,31 @@ def load_settings(path):
         settings = join_dicts(load_settings(os.path.join(os.path.dirname(path), base)), settings)
 
     # Set the experiment so that it is passed to the environment
-    settings["env_config"]["experiment"]["type"] = PPOExperiment
+    experiment = settings["env_config"]["experiment"]
+    experiment["type"] = PPOExperiment
+
+    # The environment and the network have to agree about the images
+    settings["model"]["num_frames"] = experiment["others"]["framestack"]
+    experiment["others"]["pack_images"] = settings["model"].get("class_layers", False)
     return settings
 
 
 def build_config(settings):
     """Creates the RLlib configuration. Each section of the file is one group of RLlib settings"""
+    num_frames = settings["model"]["num_frames"]
     return (
         PPOConfig()
         .framework("torch")
         .environment(CarlaEnv, env_config=settings["env_config"], **settings["environment"])
-        .env_runners(**settings["env_runners"])
-        .learners(learner_class=CustomPPOLearner, **settings["learners"])
+        .env_runners(
+            env_runner_cls=PPOEnvRunner,
+            episode_lookback_horizon=max(1, num_frames - 1),
+            env_to_module_connector=lambda env, spaces, device: StackPictures(num_frames=num_frames),
+            **settings["env_runners"])
+        .learners(
+            learner_class=CustomPPOLearner,
+            learner_connector=lambda obs_space, action_space: StackPictures(num_frames=num_frames, for_update=True),
+            **settings["learners"])
         .debugging(**settings.get("debugging", {}))  # for example the seed
         .training(**settings["training"])
         .rl_module(rl_module_spec=RLModuleSpec(module_class=PPOModel, model_config=settings["model"]))
@@ -51,10 +66,18 @@ def build_config(settings):
 
 
 def load_network(checkpoint, settings):
-    """Loads only the network from a checkpoint, after checking that it fits the current settings"""
-    network = RLModule.from_checkpoint(os.path.join(
-        os.path.abspath(checkpoint), COMPONENT_LEARNER_GROUP, COMPONENT_LEARNER,
-        COMPONENT_RL_MODULE, DEFAULT_POLICY_ID))
+    """
+    Loads only the network from a checkpoint or a network folder (see ppo_local_run.py), after checking
+    that it fits the current settings
+    """
+    checkpoint = os.path.abspath(checkpoint)
+    path = os.path.join(checkpoint, COMPONENT_LEARNER_GROUP, COMPONENT_LEARNER, COMPONENT_RL_MODULE, DEFAULT_POLICY_ID)
+    try:
+        network = RLModule.from_checkpoint(path if os.path.isdir(path) else checkpoint)
+    except KeyError as error:
+        raise ValueError(
+            "This checkpoint does not have the network setting {}, so it cannot be loaded. "
+            "Start a new training.".format(error)) from error
 
     experiment = PPOExperiment(settings["env_config"]["experiment"])
     if network.action_space != experiment.get_action_space():

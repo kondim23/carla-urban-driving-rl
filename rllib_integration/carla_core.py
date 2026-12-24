@@ -433,8 +433,11 @@ class CarlaCore:
         self.actors = self.world.get_actors(vehicles_id_list + walkers_id_list + controllers_id_list)
         self.npc_vehicles = list(self.world.get_actors(vehicles_id_list)) if vehicles_id_list else []
 
-    def tick(self, control):
-        """Performs one tick of the simulation, moving all actors, and getting the sensor data"""
+    def tick(self, control, meanwhile=None):
+        """
+        Performs one tick of the simulation, moving all actors, and getting the sensor data.
+        The images arrive later than the new positions, so 'meanwhile' is called before waiting for them.
+        """
 
         # Move hero vehicle
         if control is not None:
@@ -453,6 +456,9 @@ class CarlaCore:
                 self.weather.tick(self.speed_factor * self.elapsed_time)
                 self.world.set_weather(self.weather.weather)
                 self.elapsed_time = 0.0
+
+        if meanwhile is not None:
+            meanwhile()
 
         # Return the new sensor data
         return self.get_sensor_data()
