@@ -6,7 +6,7 @@ The project trains one neural network to drive a car in the [CARLA](https://carl
 
 I wrote the first version for [my thesis](thesis/End-To-End%20On-Policy%20Reinforcement%20Learning%20on%20a%20Self-Driving%20Car%20in%20Urban%20Settings.pdf) at the National and Kapodistrian University of Athens in October 2023. It trained a PPO agent with several CARLA simulators in parallel on AWS, using Ray RLlib and PyTorch.
 
-> **Status:** in progress. The project runs on one Windows computer. Only short test runs have been done, so there is no trained agent yet. The scripts for AWS use CARLA 0.9.11 and Ray 1.1.0, and do not work with the current code.
+> **Status:** in progress. The project runs on one Windows computer. Trainings of 100,000 decisions have been done on it, and there is no finished agent yet. The scripts for AWS use CARLA 0.9.11 and Ray 1.1.0, and do not work with the current code.
 
 ## Contents
 
@@ -21,6 +21,8 @@ I wrote the first version for [my thesis](thesis/End-To-End%20On-Policy%20Reinfo
 
 - **Current versions.** The code runs on Windows with CARLA 0.9.16, PyTorch 2.14 and the new API of Ray RLlib 2.61.
 - **A reward for driving along a route.** The car earns points for progress on its route, for the right speed and for keeping to its lane. The rules also work inside intersections.
+- **Three rewards to choose from.** The settings file selects the reward of the thesis, the v2 reward for driving along a route, or the v3 reward, which pays only in the lane of the route.
+- **Reward weights checked with driving cases.** 29 scripted drives, such as stopping at a red light, changing the lane or crashing, have a wanted order. The tests check that the v3 reward follows it.
 - **Random routes.** The route picks one of the possible directions at every intersection. The network gets the next one as an input: follow the lane, left, right or straight.
 - **Traffic lights and other vehicles.** The network gets the state of the traffic light ahead and the distance to it. The target speed falls in front of a red or yellow light and behind another vehicle.
 - **Images as class layers.** The classes of the segmentation cameras are grouped into eight layers, such as road, road lines and road users.
@@ -72,16 +74,27 @@ The reward is calculated at every simulator step of 0.05 seconds. A decision get
 
 The target speed is 20 km/h. In front of a red or yellow light, or behind a vehicle on the path of the car, up to 20 m ahead, it falls to the speed from which the car can still stop 2 m before it.
 
+#### The v3 reward
+
+The table above is the v2 reward. The settings `ppo_config_local_v4.yaml`, `v5` and `v6` use the v3 reward, which has these differences:
+
+- **Only the lane of the route pays.** In another lane there is no reward for progress or speed, even if that lane is closer. A new route is only planned after a wrong turn at an intersection, not after a lane change.
+- **Red lights.** Crossing a stop line at red has a cost. With `red_light_ends: True` it also ends the episode.
+- **Position in the lane.** With `lane_penalty: "subtract"`, the distance from the lane centre and the heading are subtracted. With `"multiply"`, the reward for progress and speed is multiplied by them: it is full in the centre and along the lane, and 0 at the edge or across it.
+- **Waiting.** Standing still only counts as waiting less than 10 m before a red or yellow light, or behind a vehicle.
+- **Weights in the settings file.** Every rule has its own weight, also each bad ending: collision, not returning to the lane, standing still and falling off the map.
+
 ### Episodes
 
 - **Route:** a random direction at each intersection, planned about 60 m ahead.
 - **Start:** about half of the starts are difficult. The car stands up to 3 m to the side and is turned by up to 60 degrees, and sometimes it is already rolling at up to 15 km/h. These errors start at about 30% of their full size and grow during the first 400 episodes.
 - **Recovery:** a car that leaves the lanes has time to return. The episode ends when it is more than 8 m outside, or outside for 10 seconds. This time starts again when the car has been back for 1 second.
 - **End:** a collision, not returning to the lanes, standing still for 5 seconds, falling off the map, or the time limit of 60 seconds. Waiting at a red light or behind a vehicle does not count as standing still, and touching a kerb does not count as a collision. The time limit has no penalty.
+- **Console:** one line for each new direction, such as `Next: left in 40 m`, and one after a missed turn. `print_route: False` switches it off.
 
 ### Network and training
 
-- **Network:** seven convolution layers with about 2 million weights. One network chooses the action, and a second one with the same layers estimates the value of the situation. The next direction, the traffic light and the speed join the image features before the output layer.
+- **Network:** seven convolution layers with about 2 million weights. One network chooses the action, and a second one with the same layers estimates the value of the situation. The next direction, the traffic light and the speed join the image features before the output layer. Optional layers can process these values first and combine them with the image features (`extra_layer` and `joint_layers` in the settings).
 - **Training:** PPO, with an update after every 400 decisions, which are 80 seconds of driving.
 - **Efficiency:** the images are stored only once, with 2 bytes for each square of 2 × 2 pixels, and the first layer of both networks is calculated together. On a GTX 1060, a round of driving and learning takes about 40 seconds.
 
@@ -137,7 +150,10 @@ The settings files are in `ppo_implementation/`:
 
 | File | Use |
 |---|---|
-| `ppo_config_local_v3.yaml` | The current design, with one decision every 0.2 seconds. It builds on v2 |
+| `ppo_config_local_v3.yaml` | The recommended settings: the v2 reward with one decision every 0.2 seconds. It builds on v2 |
+| `ppo_config_local_v4.yaml` | The v3 reward. It builds on v3 |
+| `ppo_config_local_v5.yaml` | The v3 reward with the same small cost for every bad ending, and a red light ends the episode. It builds on v4 |
+| `ppo_config_local_v6.yaml` | Additional layers that combine the driving data with the image features. It builds on v5 |
 | `ppo_config_local_v2.yaml` | The v2 reward, the route and the added inputs, with one decision every 0.05 seconds. It builds on `ppo_config_local.yaml` |
 | `ppo_config_local.yaml` | Values for one computer with a small GPU: one simulator, one town (Town05), 30 other vehicles and a learning rate of 0.00005 |
 | `ppo_config.yaml` | The settings of the thesis, with five towns and 100 vehicles. This larger setup has not been tested yet with the current versions, and Town07 needs the additional maps of CARLA |
@@ -176,6 +192,7 @@ Tested on Windows 10 with 16 GB of RAM and a GTX 1060 with 6 GB. Windows uses fr
    ```powershell
    python -m unittest
    ```
+   `python -m tests.test_reward_cases` prints the v3 reward of the 29 driving cases. Their wanted order is a table in that file.
 
 ### AWS
 

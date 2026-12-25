@@ -1,7 +1,7 @@
 # Local settings with the v2 reward (ppo_reward.py)
 base: "ppo_config_local.yaml"
 
-env_runners:  # episodes of 60 seconds do not fit in the memory of a small GPU: update after each 400 steps
+env_runners:  # one update after each 400 steps, which fit in the memory of a small GPU
   batch_mode: "truncate_episodes"
   rollout_fragment_length: 400
 
@@ -20,7 +20,7 @@ model:
     [128, [5, 5], 2],
     [512, [5, 5], 1],
   ]
-  initial_pedal: 0.75  # start value of the pedal. Without it, random braking keeps the car parked
+  initial_pedal: 0.75  # start value of the pedal, so that the car drives from the first episode
 
 env_config:
   experiment:
