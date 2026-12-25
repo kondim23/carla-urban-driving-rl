@@ -45,5 +45,6 @@ env_config:
       route: True  # random route: the network gets the next direction, the reward pays for progress
       light_input: True  # the network also gets the next traffic light: state and distance
       speed_input: True  # the network also gets the speed of the car
+      print_route: True  # one line in the console for each new direction
       max_time_idle: 100  # 5 seconds. Waiting at a red light or behind a vehicle does not count
       max_time_episode: 1200  # 60 seconds, about 330 m at 20 km/h

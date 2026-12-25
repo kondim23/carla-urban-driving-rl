@@ -59,6 +59,7 @@ class Route:
         self.directions = [self.unit(self.last)]
         self.widths = [self.last.lane_width]
         self.commands = ["follow"]
+        self.turns = []  # planned junctions: index of the first and the last point, and the direction
         self.is_complete = False  # True when the road ends
         self.index = 0  # last point that the car passed
         self.rest = 0.0  # m from that point
@@ -106,8 +107,10 @@ class Route:
             for i in range(max(0, len(self.commands) - COMMAND_DISTANCE), len(self.commands)):
                 if self.commands[i] == "follow":
                     self.commands[i] = command
+            first = len(self.points)
             for waypoint in junction[:-1]:
                 self.add(waypoint, command)
+            self.turns.append((first, len(self.points) - 1, command))
             self.add(junction[-1])
 
     def update(self, location):
@@ -132,6 +135,16 @@ class Route:
 
     def get_width(self):
         return self.widths[self.index]
+
+    def get_next_turn(self):
+        """
+        The next planned junction, or the one where the car is: its first point, which is different for
+        each junction, its direction and the meters until it. None if there is none in the planned part
+        """
+        for first, last, command in self.turns:
+            if self.index <= last:
+                return first, command, max(0, first - self.index)  # the points are 1 m apart
+        return None
 
     def get_command_vector(self):
         """The current direction as numbers: one value for each of COMMANDS"""

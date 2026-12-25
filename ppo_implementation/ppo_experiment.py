@@ -43,6 +43,7 @@ class PPOExperiment(BaseExperiment):
         self.use_route = self.config["others"].get("route", False)
         if self.use_route and self.reward_v2 is None:
             raise ValueError("A route needs the v2 reward")
+        self.print_route = self.config["others"].get("print_route", True)
         self.use_light = self.config["others"].get("light_input", False)
         if self.use_light and not self.use_route:
             raise ValueError("The traffic light input needs a route")
@@ -60,9 +61,23 @@ class PPOExperiment(BaseExperiment):
             self.reward_v2.route.progress = 0.0
         else:
             self.reward_v2.update_route(core)
+        if self.print_route:
+            self.print_next_turn()
         if self.use_light:
             self.current_light = self.reward_v2.get_light_vector(core)
         self.reward_v2.find_obstacles(core)
+
+    def print_next_turn(self):
+        """One line for each new direction of the route, and one after a missed turn"""
+        missed, turn = self.reward_v2.missed_turn, self.reward_v2.route.get_next_turn()
+        if missed:
+            self.last_turn = None
+        is_new = turn is not None and turn[0] != self.last_turn
+        if is_new:
+            self.last_turn = turn[0]
+        if missed or is_new:
+            text = "Next: {} in {} m".format(turn[1], turn[2]) if is_new else "Next: follow the lane"
+            print("Missed the turn. " + text if missed else text)
 
     def reset(self):
         """Called at the beginning and each time the simulation is reset"""
@@ -87,6 +102,7 @@ class PPOExperiment(BaseExperiment):
         self.current_speed = 0.0  # km/h, from the same simulation step as the images
 
         self.last_heading_deviation = 0
+        self.last_turn = None  # the last direction in the console
 
     def get_action_space(self):
         """Returns the action space, in this case, a continuous space"""
