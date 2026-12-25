@@ -39,6 +39,7 @@ class PPOCallbacks(RLlibCallback):
             "collision_rate": float(env.experiment.collision),
             "idle_rate": float(env.experiment.done_time_idle),
             "off_road_rate": float(env.experiment.done_off_road),
+            "red_light_rate": float(env.experiment.done_red_light),
         }
         for name, value in episode.custom_data["reward_terms"].items():
             values["reward_" + name] = value  # sum of the episode, not scaled

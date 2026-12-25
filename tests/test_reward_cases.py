@@ -13,7 +13,7 @@ import unittest
 
 from ppo_implementation.ppo_reward_v3 import LANE_PENALTIES
 from tests.driving import (
-    Junction, Light, always, drive, get_total, move, on_road, stop_after, there_and_back, through_junction)
+    SETTINGS, SMALL_ENDS, Junction, Light, always, drive, get_total, move, on_road, stop_after, there_and_back, through_junction)
 
 MIN_DISTANCE = 0.03  # between two places, as a share of the reward for perfect driving
 
@@ -67,10 +67,11 @@ TABLES = {
 }
 
 
-def calculate(table, lane_penalty):
+def calculate(table, lane_penalty, settings=SETTINGS):
     """The place, the name and the reward of each case"""
     cases, situation = TABLES[table]
-    return [(place, name, get_total(drive(move_car(), lane_penalty=lane_penalty, **situation(), **more)[0]))
+    return [(place, name, get_total(
+        drive(move_car(), lane_penalty=lane_penalty, settings=settings, **situation(), **more)[0]))
             for place, name, move_car, more in cases]
 
 
@@ -85,6 +86,25 @@ class TestRewardCases(unittest.TestCase):
                         if place < other_place:
                             with self.subTest(lane_penalty=lane_penalty, table=table, better=name, worse=other_name):
                                 self.assertGreater(reward - other_reward, MIN_DISTANCE * perfect)
+
+    def test_order_with_small_ends(self):
+        # A crash costs little there, so its cases are only compared with the best drive of their table
+        perfect = get_total(drive(on_road(), lane_penalty="multiply", settings=SMALL_ENDS)[0])
+        for table in TABLES:
+            crashes = {name for _, name, _, more in TABLES[table][0] if "crash_at" in more}
+            results = calculate(table, "multiply", SMALL_ENDS)
+            for place, name, reward in results:
+                for other_place, other_name, other_reward in results:
+                    if place < other_place and (place == 1 or other_name not in crashes):
+                        with self.subTest(table=table, better=name, worse=other_name):
+                            self.assertGreater(reward - other_reward, MIN_DISTANCE * perfect)
+
+    def test_trying_to_drive_beats_standing_still(self):
+        def value(speed, **more):
+            return get_total(drive(on_road(speed=always(speed)), lane_penalty="multiply", settings=SMALL_ENDS, **more)[0])
+
+        self.assertGreater(value(20.0, crash_at=3.0), value(0.0))
+        self.assertGreater(value(10.0, crash_at=5.0), value(0.0))
 
 
 def print_tables():

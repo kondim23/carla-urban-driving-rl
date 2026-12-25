@@ -35,7 +35,9 @@ WEIGHTS = (
     "missed_turn",
     "red_light",  # crossing the stop line at red
     "crash",
-    "bad_end",  # off the road, standing still or falling
+    "off_road",
+    "standing_still",
+    "falling",
 )
 MAX_OUTSIDE_PENALTY = 3.0  # m. Further outside, the penalty per step does not grow
 WAITING_DISTANCE = 10.0  # m. Closer to a red light or a vehicle, standing still is waiting
@@ -140,7 +142,8 @@ class RewardV3(RewardV2):
     def get_end_reward(self, collision, off_road, idle, falling):
         if collision:
             return -self.weights["crash"]
-        return -self.weights["bad_end"] if off_road or idle or falling else 0.0
+        ends = {"off_road": off_road, "standing_still": idle, "falling": falling}
+        return -max((self.weights[name] for name, ended in ends.items() if ended), default=0.0)
 
     def compute(self, core, speed, steer, collision, off_road, idle, falling, time_limit=False):
         """Returns the parts of the reward and the angle to the lane"""

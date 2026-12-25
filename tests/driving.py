@@ -17,8 +17,14 @@ import numpy as np
 from ppo_implementation.ppo_experiment import PPOExperiment
 from ppo_implementation.ppo_settings import load_settings
 
-SETTINGS = load_settings(os.path.join(
-    os.path.dirname(__file__), "..", "ppo_implementation", "ppo_config_local_v4.yaml"))
+
+
+def load(name):
+    return load_settings(os.path.join(os.path.dirname(__file__), "..", "ppo_implementation", name))
+
+
+SETTINGS = load("ppo_config_local_v4.yaml")
+SMALL_ENDS = load("ppo_config_local_v5.yaml")  # the same small cost for every bad end
 STEP = SETTINGS["env_config"]["carla"]["timestep"]  # seconds
 LANE = 3.5  # m, width of a lane
 
@@ -181,12 +187,12 @@ class Car:
 
 
 def drive(place, road=StraightRoad, start_x=0.0, light=None, cars=(), crash_at=math.inf, seconds=40.0,
-          lane_penalty="subtract", print_route=False):
+          lane_penalty="subtract", print_route=False, settings=SETTINGS):
     """
     Drives until the end of the episode, or for these seconds. The route starts at (start_x, 0), and always
     turns left at the junction. Returns the parts of the reward at each step, the experiment and its output.
     """
-    config = copy.deepcopy(SETTINGS["env_config"]["experiment"])
+    config = copy.deepcopy(settings["env_config"]["experiment"])
     config["others"].update(lane_penalty=lane_penalty, print_route=print_route)
     experiment = PPOExperiment(config)
     experiment.reset()

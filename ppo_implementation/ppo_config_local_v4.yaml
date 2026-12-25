@@ -17,4 +17,6 @@ env_config:
         missed_turn: 25.0
         red_light: 140.0  # crossing the stop line at red
         crash: 200.0
-        bad_end: 100.0  # off the road, standing still or falling
+        off_road: 100.0
+        standing_still: 100.0
+        falling: 100.0

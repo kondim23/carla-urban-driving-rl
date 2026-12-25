@@ -51,6 +51,9 @@ class PPOExperiment(BaseExperiment):
             raise ValueError("A route needs the v2 or the v3 reward")
         if reward == "v3" and not self.use_route:
             raise ValueError("The v3 reward needs a route")
+        self.red_light_ends = self.config["others"].get("red_light_ends", False)
+        if self.red_light_ends and reward != "v3":
+            raise ValueError("Only the v3 reward can end the episode at a red light")
         self.print_route = self.config["others"].get("print_route", True)
         self.use_light = self.config["others"].get("light_input", False)
         if self.use_light and not self.use_route:
@@ -98,6 +101,7 @@ class PPOExperiment(BaseExperiment):
         self.done_falling = False
         self.done_time_episode = False
         self.done_off_road = False
+        self.done_red_light = False
         self.reward_terms = {}
         self.decision_terms = {}  # sums of all ticks of the last decision
         self.decision_speeds = []  # km/h, one value per tick of the last decision
@@ -213,12 +217,15 @@ class PPOExperiment(BaseExperiment):
 
         if self.reward_v2 is not None:
             self.done_off_road = self.reward_v2.is_off_road(core)
+        if self.red_light_ends:
+            self.done_red_light = self.reward_v2.crossed_red
 
         #done if car is idle, collided, fell through graphics, reached max episode time or, except with the thesis reward, left the road
         return self.is_failure() or self.done_time_episode
 
     def is_failure(self):
-        return self.done_time_idle or self.done_falling or self.done_off_road or self.collision
+        return (self.done_time_idle or self.done_falling or self.done_off_road or self.done_red_light
+                or self.collision)
 
     def is_truncated(self):
         """With the v2 and v3 rewards, reaching the time limit is not an ending that the agent caused"""
@@ -234,7 +241,8 @@ class PPOExperiment(BaseExperiment):
             time_limit=self.done_time_episode)
         self.last_heading_deviation = 0 if angle is None else abs(angle)
 
-        for name in ("collision", "done_off_road", "done_time_idle", "done_falling", "done_time_episode"):
+        for name in ("collision", "done_off_road", "done_time_idle", "done_falling", "done_red_light",
+                     "done_time_episode"):
             if getattr(self, name):
                 print("Episode end: " + name)
         return self.reward_scale * sum(self.reward_terms.values())

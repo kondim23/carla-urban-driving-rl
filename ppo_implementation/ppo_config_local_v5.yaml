@@ -1,0 +1,14 @@
+# Local settings with the same small cost for every bad end. The rest is the same as in ppo_config_local_v4.yaml
+base: "ppo_config_local_v4.yaml"
+
+env_config:
+  experiment:
+    others:
+      lane_penalty: "multiply"
+      red_light_ends: True  # crossing the stop line at red ends the episode
+      reward_weights:  # each ending costs as much as about 2 seconds of good driving earn
+        red_light: 50.0
+        crash: 50.0
+        off_road: 50.0
+        standing_still: 50.0
+        falling: 50.0

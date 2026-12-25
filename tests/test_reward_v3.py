@@ -14,7 +14,7 @@ from ppo_implementation.ppo_experiment import PPOExperiment
 from ppo_implementation.ppo_reward import GAMMA
 from ppo_implementation.ppo_reward_v3 import LANE_PENALTIES, RewardV3
 from tests.driving import (
-    SETTINGS, STEP, Junction, JunctionPoint, Light, always, drive, move, on_road, stop_after, there_and_back, through_junction)
+    SETTINGS, SMALL_ENDS, STEP, Junction, JunctionPoint, Light, always, drive, move, on_road, stop_after, there_and_back, through_junction)
 
 WEIGHTS = SETTINGS["env_config"]["experiment"]["others"]["reward_weights"]
 
@@ -162,6 +162,31 @@ class TestRedLight(unittest.TestCase):
         steps = drive(on_road(speed=stop_after(27)), light=Light(30), seconds=12)[0]
         self.assertEqual(count(steps, "red_light"), 0)
 
+    def test_ends_the_episode(self):
+        steps, experiment, output = drive(on_road(), light=Light(30), seconds=12, settings=SMALL_ENDS)
+        self.assertTrue(experiment.done_red_light and experiment.is_failure())
+        self.assertFalse(experiment.is_truncated())
+        self.assertEqual((steps[-1]["red_light"], steps[-1]["end"], count(steps, "red_light")), (-50, 0, 1))
+        self.assertAlmostEqual(len(steps) * STEP * 20 / 3.6, 28, delta=0.3)
+        self.assertIn("done_red_light", output)
+
+    def test_needs_the_v3_reward(self):
+        config = copy.deepcopy(SMALL_ENDS["env_config"]["experiment"])
+        config["others"]["reward"] = "v2"
+        with self.assertRaises(ValueError):
+            PPOExperiment(config)
+
+
+class TestEndCosts(unittest.TestCase):
+    def test_each_has_its_own_weight(self):
+        reward = RewardV3({**WEIGHTS, "crash": 5, "off_road": 1, "standing_still": 2, "falling": 3})
+        for ends, cost in (((1, 1, 0, 0), 5), ((0, 1, 0, 0), 1), ((0, 0, 1, 0), 2), ((0, 0, 0, 1), 3), ((0, 0, 0, 0), 0)):
+            self.assertEqual(reward.get_end_reward(*ends), -cost)
+
+    def test_small_ends(self):
+        weights = SMALL_ENDS["env_config"]["experiment"]["others"]["reward_weights"]
+        self.assertEqual({weights[name] for name in ("crash", "red_light", "off_road", "standing_still", "falling")}, {50})
+
 
 class TestWaiting(unittest.TestCase):
     def test_distance(self):
@@ -174,7 +199,7 @@ class TestWaiting(unittest.TestCase):
     def test_free_road(self):
         steps, experiment, _ = drive(on_road(speed=always(0.0)), seconds=20)
         self.assertTrue(experiment.done_time_idle)
-        self.assertEqual(steps[-1]["end"], -WEIGHTS["bad_end"])
+        self.assertEqual(steps[-1]["end"], -WEIGHTS["standing_still"])
 
     def test_crash(self):
         self.assertEqual(drive(on_road(), crash_at=1.0)[0][-1]["end"], -WEIGHTS["crash"])
