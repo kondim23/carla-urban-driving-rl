@@ -56,18 +56,53 @@ def build_network(obs_shape, conv_filters, num_outputs):
     return nn.Sequential(*layers)
 
 
-class CommandNetwork(nn.Module):
-    """The same network, but its last layer also gets other numbers: direction, traffic light, speed"""
+def dense(in_size, out_size):
+    """Fully connected layer. The normalisation keeps its numbers in a stable range"""
+    layer = nn.Linear(in_size, out_size)
+    nn.init.xavier_uniform_(layer.weight)
+    nn.init.zeros_(layer.bias)
+    return [layer, nn.LayerNorm(out_size), nn.ReLU()]
 
-    def __init__(self, obs_shape, conv_filters, num_extra, num_outputs):
+
+class CommandNetwork(nn.Module):
+    """
+    The same network, but it also gets other numbers: direction, traffic light, speed. By default they
+    go straight into the last layer. With 'joint_layers', they have a layer of their own ('extra_layer'),
+    and more layers combine them with the images before the last one.
+    """
+
+    def __init__(self, obs_shape, conv_filters, num_extra, num_outputs, extra_layer=None, joint_layers=(),
+                 output_scale=1.0):
         super().__init__()
         layers = build_network(obs_shape, conv_filters, num_outputs)
         self.features = layers[:-2]
-        self.output = conv2d(conv_filters[-1][0] + num_extra, num_outputs, 1, 1)
+        size = conv_filters[-1][0]
+        self.extra, self.joint = None, None
+        if extra_layer:
+            self.extra = nn.Sequential(*dense(num_extra, extra_layer))
+            num_extra = extra_layer
+        size += num_extra
+        if joint_layers:
+            joint = []
+            for out_size in joint_layers:
+                joint += dense(size, out_size)
+                size = out_size
+            self.joint = nn.Sequential(*joint)
+        self.output = conv2d(size, num_outputs, 1, 1)
+        with torch.no_grad():
+            self.output.weight *= output_scale
+
+    def combine(self, features, extra):
+        """From the result of the image layers and the other numbers to the output"""
+        if self.extra is not None:
+            extra = self.extra(extra)
+        joined = torch.cat([features, extra[:, :, None, None]], dim=1)
+        if self.joint is not None:
+            joined = self.joint(joined.flatten(1))[:, :, None, None]
+        return self.output(joined).flatten(1)
 
     def forward(self, image, extra):
-        features = self.features(image)
-        return self.output(torch.cat([features, extra[:, :, None, None]], dim=1)).flatten(1)
+        return self.combine(self.features(image), extra)
 
 
 class PPOModel(TorchRLModule, InferenceOnlyAPI, ValueFunctionAPI):
@@ -90,8 +125,12 @@ class PPOModel(TorchRLModule, InferenceOnlyAPI, ValueFunctionAPI):
         if self.extra_inputs:
             obs_shape = self.get_input_shape(self.observation_space["image"].shape)
             num_extra = sum(self.observation_space[name].shape[0] for name in self.extra_inputs)
-            self.policy_net = CommandNetwork(obs_shape, conv_filters, num_extra, 2 * num_actions)
-            self.value_net = CommandNetwork(obs_shape, conv_filters, num_extra, 1)
+            layers = {name: self.model_config[name] for name in ("extra_layer", "joint_layers")
+                      if name in self.model_config}
+            self.policy_net = CommandNetwork(
+                obs_shape, conv_filters, num_extra, 2 * num_actions, **layers,
+                output_scale=self.model_config.get("initial_policy_scale", 1.0))
+            self.value_net = CommandNetwork(obs_shape, conv_filters, num_extra, 1, **layers)
             output = self.policy_net.output
         else:
             obs_shape = self.get_input_shape(self.observation_space.shape)
@@ -162,7 +201,7 @@ class PPOModel(TorchRLModule, InferenceOnlyAPI, ValueFunctionAPI):
         if not self.extra_inputs:
             return rest
         extra = torch.cat([obs[name].float() for name in self.extra_inputs], dim=1)
-        return network.output(torch.cat([rest, extra[:, :, None, None]], dim=1)).flatten(1)
+        return network.combine(rest, extra)
 
     def split(self, obs):
         if self.extra_inputs:

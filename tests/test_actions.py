@@ -183,6 +183,61 @@ class TestSharedFirstLayer(unittest.TestCase):
             self.assertTrue(torch.allclose(values, model.run(model.value_net, obs).squeeze(-1), atol=1e-6))
 
 
+class TestJointLayers(unittest.TestCase):
+    @staticmethod
+    def create(**layers):
+        torch.manual_seed(0)
+        space = gym.spaces.Dict({"image": gym.spaces.Box(0, 28, (1, 36, 36), np.uint8),
+                                 "command": gym.spaces.Box(0, 1, (4,), np.float32),
+                                 "speed": gym.spaces.Box(0, 1, (1,), np.float32)})
+        return PPOModel(observation_space=space, action_space=gym.spaces.Box(-1, 1, (2,), np.float32), model_config={
+            "conv_filters": [[4, [5, 5], 4], [8, [5, 5], 4], [16, [3, 3], 1]], "num_frames": 4,
+            "initial_pedal": 0.75, "initial_steer_std": 0.37, **layers})
+
+    LAYERS = {"extra_layer": 8, "joint_layers": [16, 16], "initial_policy_scale": 0.01}
+
+    @staticmethod
+    def observations():
+        torch.manual_seed(1)
+        return {"image": torch.randint(0, 28, (8, 4, 1, 36, 36), dtype=torch.uint8),
+                "command": torch.eye(4).repeat(2, 1), "speed": torch.rand(8, 1)}
+
+    def test_off_by_default(self):
+        names = set(self.create().state_dict())
+        self.assertFalse([name for name in names if ".joint" in name or ".extra" in name])
+        self.assertIn("policy_net.output.weight", names)
+
+    def test_start_values(self):
+        model, obs = self.create(**self.LAYERS), self.observations()
+        output = model.run(model.policy_net, obs)
+        expected = torch.tensor([0.75, 0.0, 0.0, np.log(0.37)], dtype=torch.float32).expand(8, 4)
+        self.assertTrue(torch.allclose(output, expected, atol=0.05))
+
+    def test_shared_first_layer_and_gradients(self):
+        model, obs = self.create(**self.LAYERS), self.observations()
+        batch = {"obs": obs, "value_targets": None}
+        out = model._forward_train(batch)
+        values = model.compute_values(batch, out["embeddings"])
+        self.assertTrue(torch.allclose(out["action_dist_inputs"], model.run(model.policy_net, obs), atol=1e-6))
+        self.assertTrue(torch.allclose(values, model.run(model.value_net, obs).squeeze(-1), atol=1e-6))
+        (out["action_dist_inputs"].square().sum() + values.square().sum()).backward()
+        for name, weights in model.named_parameters():
+            self.assertGreater(float(weights.grad.abs().sum()), 0, name)
+
+    def test_can_learn_to_steer_by_the_direction(self):
+        # The same image and four directions: left steers to -0.5 and right to 0.5
+        model, obs = self.create(**self.LAYERS), self.observations()
+        obs["image"][:] = obs["image"][:1].clone()
+        wanted = torch.tensor([0.0, -0.5, 0.5, 0.0]).repeat(2)
+        optimizer = torch.optim.Adam(model.policy_net.parameters(), lr=0.003)
+        for _ in range(150):
+            loss = (model.run(model.policy_net, obs)[:, 1] - wanted).square().mean()
+            optimizer.zero_grad()
+            loss.backward()
+            optimizer.step()
+        self.assertLess(loss.item(), 0.01)
+
+
 class TestCheckpoints(unittest.TestCase):
     def test_newest_and_not_highest_number(self):
         with tempfile.TemporaryDirectory() as folder:

@@ -1,0 +1,7 @@
+# Local settings with more layers after the images. The rest is the same as in ppo_config_local_v5.yaml
+base: "ppo_config_local_v5.yaml"
+
+model:
+  extra_layer: 32  # a layer of their own for the direction, the traffic light and the speed
+  joint_layers: [256, 256]  # combine them with the images, in both networks
+  initial_policy_scale: 0.01  # small start weights, so that the pedal and the steering start at their start values
