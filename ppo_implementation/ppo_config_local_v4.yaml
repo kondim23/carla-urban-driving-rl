@@ -1,0 +1,20 @@
+# Local settings with the v3 reward (ppo_reward_v3.py). The rest is the same as in ppo_config_local_v3.yaml
+base: "ppo_config_local_v3.yaml"
+
+env_config:
+  experiment:
+    others:
+      reward: "v3"
+      lane_penalty: "subtract"  # or "multiply": how the position in the lane counts
+      reward_weights:  # tests/test_reward_cases.py checks what they give in 29 driving cases
+        progress: 1.0  # for each m along the route
+        speed: 1.0  # for each step of 0.05 seconds at the target speed
+        lane_centre: 1.0  # for each step at the edge of the lane. Only used by "subtract"
+        heading: 1.0  # for each step against the direction of the lane. Only used by "subtract"
+        outside: 0.3  # for each step outside the lane
+        outside_metre: 0.1  # for each step, and each m outside the lane up to 3 m
+        returning: 1.0  # for each m closer to the lane, and lost again for each m further away
+        missed_turn: 25.0
+        red_light: 140.0  # crossing the stop line at red
+        crash: 200.0
+        bad_end: 100.0  # off the road, standing still or falling

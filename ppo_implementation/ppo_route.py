@@ -13,6 +13,7 @@ COMMANDS = ("follow", "left", "right", "straight")
 LENGTH_AHEAD = 60  # m of route that are always planned in front of the car
 COMMAND_DISTANCE = 20  # m before a junction where the network gets the direction
 TURN_ANGLE = 30  # degrees
+NEAR = 30  # m of route before and after the car
 
 
 def flat(vector):
@@ -59,6 +60,8 @@ class Route:
         self.directions = [self.unit(self.last)]
         self.widths = [self.last.lane_width]
         self.commands = ["follow"]
+        self.junctions = [self.last.is_junction]
+        self.roads = [self.last.road_id]
         self.turns = []  # planned junctions: index of the first and the last point, and the direction
         self.is_complete = False  # True when the road ends
         self.index = 0  # last point that the car passed
@@ -81,6 +84,8 @@ class Route:
             self.directions.append(self.unit(waypoint))
             self.widths.append(waypoint.lane_width)
             self.commands.append(command)
+            self.junctions.append(waypoint.is_junction)
+            self.roads.append(waypoint.road_id)
         self.last = waypoint
 
     def extend(self):
@@ -135,6 +140,13 @@ class Route:
 
     def get_width(self):
         return self.widths[self.index]
+
+    def is_in_junction(self):
+        return self.junctions[self.index]
+
+    def get_near_roads(self):
+        """Roads of the route around the car. A road can have several parts without a junction in between"""
+        return set(self.roads[max(0, self.index - NEAR):self.index + NEAR])
 
     def get_next_turn(self):
         """

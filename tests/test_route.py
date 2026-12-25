@@ -38,6 +38,7 @@ class FakeWaypoint:
             x, y = 50 + 10 * math.sin(angle), sign * (10 * (1 - math.cos(angle)) + beyond)
             yaw = sign * math.degrees(angle)
         self.is_junction = 50 < s <= 66
+        self.road_id = "before" if s <= 50 else turn
         self.transform = carla.Transform(carla.Location(x=x, y=y), carla.Rotation(yaw=yaw))
 
     def next(self, distance):

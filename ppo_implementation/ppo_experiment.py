@@ -10,6 +10,7 @@ from rllib_integration.base_experiment import BaseExperiment
 
 from ppo_implementation.ppo_pictures import MAX_PACKED, pack_classes
 from ppo_implementation.ppo_reward import LIGHTS, RewardV2
+from ppo_implementation.ppo_reward_v3 import RewardV3
 from ppo_implementation.ppo_route import COMMANDS, Route
 
 
@@ -33,16 +34,23 @@ class PPOExperiment(BaseExperiment):
             raise ValueError("Unknown pedals: {}".format(self.pedals))
 
         reward = self.config["others"].get("reward", "thesis")
-        if reward not in ("thesis", "v2"):
+        self.reward_v2 = None  # the v2 or the v3 reward, which have the same functions
+        if reward == "v2":
+            self.reward_v2 = RewardV2(self.config["others"].get("reward_rules"))
+        elif reward == "v3":
+            self.reward_v2 = RewardV3(
+                self.config["others"]["reward_weights"], self.config["others"].get("lane_penalty", "subtract"))
+        elif reward != "thesis":
             raise ValueError("Unknown reward: {}".format(reward))
-        self.reward_v2 = RewardV2(self.config["others"].get("reward_rules")) if reward == "v2" else None
         # Every camera of the settings is part of the input, from the last to the first
         self.cameras = [name for name, sensor in self.config.get("hero", {}).get("sensors", {}).items()
                         if sensor["type"].startswith("sensor.camera")][::-1]
         self.use_speed = self.config["others"].get("speed_input", False)
         self.use_route = self.config["others"].get("route", False)
         if self.use_route and self.reward_v2 is None:
-            raise ValueError("A route needs the v2 reward")
+            raise ValueError("A route needs the v2 or the v3 reward")
+        if reward == "v3" and not self.use_route:
+            raise ValueError("The v3 reward needs a route")
         self.print_route = self.config["others"].get("print_route", True)
         self.use_light = self.config["others"].get("light_input", False)
         if self.use_light and not self.use_route:
@@ -206,14 +214,14 @@ class PPOExperiment(BaseExperiment):
         if self.reward_v2 is not None:
             self.done_off_road = self.reward_v2.is_off_road(core)
 
-        #done if car is idle, collided, fell through graphics, left the road (only v2) or reached max episode time
+        #done if car is idle, collided, fell through graphics, reached max episode time or, except with the thesis reward, left the road
         return self.is_failure() or self.done_time_episode
 
     def is_failure(self):
         return self.done_time_idle or self.done_falling or self.done_off_road or self.collision
 
     def is_truncated(self):
-        """With the v2 reward, reaching the time limit is not an ending that the agent caused"""
+        """With the v2 and v3 rewards, reaching the time limit is not an ending that the agent caused"""
         return (self.reward_v2 is not None and self.reward_v2.rules["endings"]
                 and self.done_time_episode and not self.is_failure())
 

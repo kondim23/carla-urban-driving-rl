@@ -1,6 +1,6 @@
 #!/usr/bin/env python
 
-"""The v2 reward. The thesis reward is in ppo_experiment.py.
+"""The v2 reward. The thesis reward is in ppo_experiment.py, and the v3 reward in ppo_reward_v3.py.
 
 Choose it with 'reward: "v2"' in the 'others' section of the experiment settings. Its rules can be
 switched off in 'reward_rules', to measure how much each one helps:
@@ -35,7 +35,7 @@ GAMMA = 0.99  # the discount of the training
 MAX_OUTSIDE = 8.0  # m from the lane, or from the route: too far to come back
 OFF_ROUTE_LANES = 1.5  # lane widths. A wrong turn, or driving in another lane
 JUNCTION_TOLERANCE = 1.5  # m. The lanes inside a junction do not cover its whole surface
-END_PENALTY = -100.0  # large, so that a quick crash does not pay off
+END_PENALTY = -100.0  # once, for each bad ending
 
 
 def target_speed(gap):
@@ -173,8 +173,8 @@ class RewardV2:
             gap = min(gap, max(0.0, along.min() - start - hero.bounding_box.extent.x))
         return gap
 
-    def get_light(self, core, path):
-        """State of the next traffic light on the path, and the free space until its stop line"""
+    def load_stop_lines(self, core):
+        """Reads the stop lines of all traffic lights, once"""
         if self.stop_lines is None:
             lights = core.world.get_actors().filter("traffic.traffic_light*")
             lines = [(light, stop.transform) for light in lights for stop in light.get_stop_waypoints()]
@@ -182,6 +182,9 @@ class RewardV2:
             self.stop_lines = np.array([flat(t.location) for _, t in lines]).reshape(-1, 2)
             self.stop_directions = np.array([flat(t.get_forward_vector()) for _, t in lines]).reshape(-1, 2)
 
+    def get_light(self, core, path):
+        """State of the next traffic light on the path, and the free space until its stop line"""
+        self.load_stop_lines(core)
         hero = core.hero
         position, transform = flat(hero.get_location()), hero.get_transform()
         near = np.flatnonzero(
