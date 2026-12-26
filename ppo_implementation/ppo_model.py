@@ -68,16 +68,20 @@ class CommandNetwork(nn.Module):
     """
     The same network, but it also gets other numbers: direction, traffic light, speed. By default they
     go straight into the last layer. With 'joint_layers', they have a layer of their own ('extra_layer'),
-    and more layers combine them with the images before the last one.
+    and more layers combine them with the images before the last one. 'extra_scale' multiplies these numbers.
+    Their start weights are divided by it, so that the network starts with the same outputs, but learns
+    faster from them.
     """
 
     def __init__(self, obs_shape, conv_filters, num_extra, num_outputs, extra_layer=None, joint_layers=(),
-                 output_scale=1.0):
+                 output_scale=1.0, extra_scale=1.0):
         super().__init__()
         layers = build_network(obs_shape, conv_filters, num_outputs)
         self.features = layers[:-2]
         size = conv_filters[-1][0]
         self.extra, self.joint = None, None
+        self.extra_scale = extra_scale
+        inputs = num_extra
         if extra_layer:
             self.extra = nn.Sequential(*dense(num_extra, extra_layer))
             num_extra = extra_layer
@@ -91,9 +95,13 @@ class CommandNetwork(nn.Module):
         self.output = conv2d(size, num_outputs, 1, 1)
         with torch.no_grad():
             self.output.weight *= output_scale
+            # The first layer that gets the other numbers. They are its last inputs
+            first = self.extra[0] if self.extra is not None else self.joint[0] if self.joint is not None else self.output
+            first.weight[:, -inputs:] /= extra_scale
 
     def combine(self, features, extra):
         """From the result of the image layers and the other numbers to the output"""
+        extra = extra * self.extra_scale
         if self.extra is not None:
             extra = self.extra(extra)
         joined = torch.cat([features, extra[:, :, None, None]], dim=1)
@@ -125,7 +133,7 @@ class PPOModel(TorchRLModule, InferenceOnlyAPI, ValueFunctionAPI):
         if self.extra_inputs:
             obs_shape = self.get_input_shape(self.observation_space["image"].shape)
             num_extra = sum(self.observation_space[name].shape[0] for name in self.extra_inputs)
-            layers = {name: self.model_config[name] for name in ("extra_layer", "joint_layers")
+            layers = {name: self.model_config[name] for name in ("extra_layer", "joint_layers", "extra_scale")
                       if name in self.model_config}
             self.policy_net = CommandNetwork(
                 obs_shape, conv_filters, num_extra, 2 * num_actions, **layers,

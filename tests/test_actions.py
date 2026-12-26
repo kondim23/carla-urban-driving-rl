@@ -20,6 +20,7 @@ from ppo_implementation.ppo_experiment import PPOExperiment
 from ppo_implementation.ppo_model import PPOModel
 from ppo_implementation.ppo_pictures import (
     GROUP_OF_CLASS, NUM_LAYERS, StackPictures, pack_classes, share_table, unpack_layers)
+from ppo_implementation.ppo_settings import load_settings
 from ppo_inference_ray import LastPictures
 from ray.rllib.env.single_agent_episode import SingleAgentEpisode
 from rllib_integration.helper import find_latest_checkpoint
@@ -237,6 +238,38 @@ class TestJointLayers(unittest.TestCase):
             loss.backward()
             optimizer.step()
         self.assertLess(loss.item(), 0.01)
+
+
+class TestExtraScale(unittest.TestCase):
+    CASES = ({}, {"joint_layers": [16, 16]}, TestJointLayers.LAYERS)
+
+    def test_same_start_outputs(self):
+        obs = TestJointLayers.observations()
+        for layers in self.CASES:
+            usual, scaled = TestJointLayers.create(**layers), TestJointLayers.create(extra_scale=10.0, **layers)
+            for name in ("policy_net", "value_net"):
+                with torch.no_grad():
+                    outputs = [model.run(getattr(model, name), obs) for model in (usual, scaled)]
+                self.assertTrue(torch.allclose(*outputs, atol=1e-5), (name, layers))
+
+    def test_one_step_has_a_larger_effect(self):
+        obs, effects = TestJointLayers.observations(), []
+        for scale in (1.0, 10.0):
+            model = TestJointLayers.create(extra_scale=scale)
+            with torch.no_grad():
+                before = model.run(model.policy_net, obs)
+                model.policy_net.output.weight[1, 16] += 0.001  # steering, first direction
+                effects.append(float((model.run(model.policy_net, obs) - before)[0, 1]))
+        self.assertAlmostEqual(effects[1] / effects[0], 10.0, places=1)
+
+    def test_settings(self):
+        folder = os.path.join(os.path.dirname(os.path.dirname(os.path.abspath(__file__))), "ppo_implementation")
+        old, new = (load_settings(os.path.join(folder, "ppo_config_local_%s.yaml" % name)) for name in ("v3", "v8"))
+        self.assertEqual((new["training"].pop("lr"), new["model"].pop("extra_scale")), (0.0003, 10.0))
+        self.assertEqual((new.pop("debugging"), new["env_config"]["experiment"]["background_activity"].pop("seed")),
+                         ({"seed": 1}, 1))
+        del old["training"]["lr"]
+        self.assertEqual(new, old)
 
 
 class TestDecisionCounts(unittest.TestCase):
