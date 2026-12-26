@@ -15,6 +15,7 @@ import torch
 from torch import nn
 from gymnasium.spaces import Box
 
+from ppo_implementation.ppo_callbacks import PPOCallbacks
 from ppo_implementation.ppo_experiment import PPOExperiment
 from ppo_implementation.ppo_model import PPOModel
 from ppo_implementation.ppo_pictures import (
@@ -236,6 +237,31 @@ class TestJointLayers(unittest.TestCase):
             loss.backward()
             optimizer.step()
         self.assertLess(loss.item(), 0.01)
+
+
+class TestDecisionCounts(unittest.TestCase):
+    def test_counts_the_input_of_the_decision(self):
+        def observation(command, light):
+            return {"command": np.eye(4, dtype=np.float32)[command], "light": np.eye(5, dtype=np.float32)[light]}
+
+        class Logger:
+            sums = {}
+
+            def log_value(self, name, value, reduce):
+                self.sums[name] = self.sums.get(name, 0) + value
+
+        experiment = SimpleNamespace(decision_speeds=[1.0], decision_terms={}, last_heading_deviation=0)
+        env = SimpleNamespace(envs=[SimpleNamespace(unwrapped=SimpleNamespace(
+            experiment=experiment, config={"carla": {"timestep": 0.05}}))])
+        episode, callbacks, logger = SingleAgentEpisode(), PPOCallbacks(), Logger()
+        episode.add_env_reset(observation(1, 3))
+        callbacks.on_episode_start(episode=episode)
+        for following in ((2, 1), (0, 0)):
+            episode.add_env_step(observation(*following), np.zeros(2), 0.0)
+            callbacks.on_episode_step(episode=episode, env=env, env_index=0, metrics_logger=logger)
+        counts = {name: value for name, value in logger.sums.items() if name.startswith("decisions_") and value}
+        self.assertEqual(counts, {"decisions_command_left": 1, "decisions_light_red": 1,
+                                  "decisions_command_right": 1, "decisions_light_green": 1})
 
 
 class TestCheckpoints(unittest.TestCase):

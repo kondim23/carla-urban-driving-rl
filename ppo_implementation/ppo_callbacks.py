@@ -6,6 +6,9 @@ import numpy as np
 
 from ray.rllib.callbacks.callbacks import RLlibCallback
 
+from ppo_implementation.ppo_reward import LIGHTS
+from ppo_implementation.ppo_route import COMMANDS
+
 
 class PPOCallbacks(RLlibCallback):
     def on_episode_start(self, *, episode, **kwargs):
@@ -22,6 +25,13 @@ class PPOCallbacks(RLlibCallback):
         seconds = len(experiment.decision_speeds) * env.config["carla"]["timestep"]
         metrics_logger.log_value("driven_seconds", seconds, reduce="sum")
         metrics_logger.log_value("driven_seconds_total", seconds, reduce="lifetime_sum")
+
+        # How many decisions had each direction and each state of the traffic light as input
+        observation = episode.get_observations(-2)  # the last one belongs to the next decision
+        for key, names in (("command", COMMANDS), ("light", LIGHTS)):
+            if isinstance(observation, dict) and key in observation:
+                for name, value in zip(names, observation[key]):
+                    metrics_logger.log_value("decisions_{}_{}".format(key, name.lower()), float(value), reduce="sum")
 
         for name, value in experiment.decision_terms.items():
             episode.custom_data["reward_terms"][name] += value
