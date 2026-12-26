@@ -37,7 +37,7 @@ I wrote the first version for [my thesis](thesis/End-To-End%20On-Policy%20Reinfo
 
 ![The simulator gives camera images and driving data to the network, which returns steering and pedal every 0.2 seconds. The reward goes to PPO, which updates the network.](docs/images/system.png)
 
-The values below are the settings of `ppo_config_local_v3.yaml`.
+The values below are the settings of `ppo_config_local_v8.yaml`.
 
 ### Input
 
@@ -79,7 +79,7 @@ The target speed is 20 km/h. In front of a red or yellow light, or behind a vehi
 The table above is the v2 reward. The settings `ppo_config_local_v4.yaml`, `v5` and `v6` use the v3 reward, which has these differences:
 
 - **Only the lane of the route pays.** In another lane there is no reward for progress or speed, even if that lane is closer. A new route is only planned after a wrong turn at an intersection, not after a lane change.
-- **Red lights.** Crossing a stop line at red has a cost. With `red_light_ends: True` it also ends the episode.
+- **Red lights.** Crossing a stop line at red has a cost. It ends the episode with `red_light_ends: True`, which also works with the v2 reward.
 - **Position in the lane.** With `lane_penalty: "subtract"`, the distance from the lane centre and the heading are subtracted. With `"multiply"`, the reward for progress and speed is multiplied by them: it is full in the centre and along the lane, and 0 at the edge or across it.
 - **Waiting.** Standing still only counts as waiting less than 10 m before a red or yellow light, or behind a vehicle.
 - **Weights in the settings file.** Every rule has its own weight, also each bad ending: collision, not returning to the lane, standing still and falling off the map.
@@ -94,7 +94,7 @@ The table above is the v2 reward. The settings `ppo_config_local_v4.yaml`, `v5` 
 
 ### Network and training
 
-- **Network:** seven convolution layers with about 2 million weights. One network chooses the action, and a second one with the same layers estimates the value of the situation. The next direction, the traffic light and the speed join the image features before the output layer. Optional layers can process these values first and combine them with the image features (`extra_layer` and `joint_layers` in the settings).
+- **Network:** seven convolution layers with about 2 million weights. One network chooses the action, and a second one with the same layers estimates the value of the situation. The next direction, the traffic light and the speed join the image features before the output layer. Optional layers can process these values first and combine them with the image features (`extra_layer` and `joint_layers` in the settings). `extra_scale` multiplies them, so that the network learns faster from them. With `command_layers: True`, each direction (follow, left, right, straight) has its own last layer, and the direction chooses the one that drives.
 - **Training:** PPO, with an update after every 400 decisions, which are 80 seconds of driving.
 - **Efficiency:** the images are stored only once, with 2 bytes for each square of 2 × 2 pixels, and the first layer of both networks is calculated together. On a GTX 1060, a round of driving and learning takes about 40 seconds.
 
@@ -150,10 +150,13 @@ The settings files are in `ppo_implementation/`:
 
 | File | Use |
 |---|---|
-| `ppo_config_local_v3.yaml` | The recommended settings: the v2 reward with one decision every 0.2 seconds. It builds on v2 |
+| `ppo_config_local_v3.yaml` | The v2 reward with one decision every 0.2 seconds. It builds on v2 |
 | `ppo_config_local_v4.yaml` | The v3 reward. It builds on v3 |
 | `ppo_config_local_v5.yaml` | The v3 reward with the same small cost for every bad ending, and a red light ends the episode. It builds on v4 |
 | `ppo_config_local_v6.yaml` | Additional layers that combine the driving data with the image features. It builds on v5 |
+| `ppo_config_local_v7.yaml` | Optional: crossing a stop line at red ends the episode with the cost of a collision. It uses the v2 reward, has a fixed seed and builds on v3 |
+| `ppo_config_local_v8.yaml` | The recommended settings: the v2 reward, with the direction, the traffic light and the speed multiplied by 10, and a learning rate of 0.0003. It has a fixed seed and builds on v3 |
+| `ppo_config_local_v9.yaml` | Optional: one last layer for each direction in the network that chooses the action. It builds on v8 |
 | `ppo_config_local_v2.yaml` | The v2 reward, the route and the added inputs, with one decision every 0.05 seconds. It builds on `ppo_config_local.yaml` |
 | `ppo_config_local.yaml` | Values for one computer with a small GPU: one simulator, one town (Town05), 30 other vehicles and a learning rate of 0.00005 |
 | `ppo_config.yaml` | The settings of the thesis, with five towns and 100 vehicles. This larger setup has not been tested yet with the current versions, and Town07 needs the additional maps of CARLA |
@@ -181,12 +184,12 @@ Tested on Windows 10 with 16 GB of RAM and a GTX 1060 with 6 GB. Windows uses fr
    ```
 5. Train. This short example stops after two rounds:
    ```powershell
-   python ppo_train.py ppo_implementation/ppo_config_local_v3.yaml -d ray_results -n smoke_test --stop-iters 2 --tboff
+   python ppo_train.py ppo_implementation/ppo_config_local_v8.yaml -d ray_results -n smoke_test --stop-iters 2 --tboff
    ```
    Ctrl+C stops a training at any time. There is a save after every round, and the same command with `--restore` continues from the newest one. `--stop-iters` counts all rounds, also the earlier ones, so use a higher number to continue, for example 4.
 6. Drive for 60 seconds with a checkpoint of the training:
    ```powershell
-   python ppo_inference_ray.py ppo_implementation/ppo_config_local_v3.yaml <path-to-checkpoint> --seconds 60
+   python ppo_inference_ray.py ppo_implementation/ppo_config_local_v8.yaml <path-to-checkpoint> --seconds 60
    ```
 7. Run the tests:
    ```powershell
