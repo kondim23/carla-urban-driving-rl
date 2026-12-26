@@ -34,9 +34,10 @@ class PPOExperiment(BaseExperiment):
             raise ValueError("Unknown pedals: {}".format(self.pedals))
 
         reward = self.config["others"].get("reward", "thesis")
+        self.red_light_ends = self.config["others"].get("red_light_ends", False)
         self.reward_v2 = None  # the v2 or the v3 reward, which have the same functions
         if reward == "v2":
-            self.reward_v2 = RewardV2(self.config["others"].get("reward_rules"))
+            self.reward_v2 = RewardV2(self.config["others"].get("reward_rules"), self.red_light_ends)
         elif reward == "v3":
             self.reward_v2 = RewardV3(
                 self.config["others"]["reward_weights"], self.config["others"].get("lane_penalty", "subtract"))
@@ -51,9 +52,8 @@ class PPOExperiment(BaseExperiment):
             raise ValueError("A route needs the v2 or the v3 reward")
         if reward == "v3" and not self.use_route:
             raise ValueError("The v3 reward needs a route")
-        self.red_light_ends = self.config["others"].get("red_light_ends", False)
-        if self.red_light_ends and reward != "v3":
-            raise ValueError("Only the v3 reward can end the episode at a red light")
+        if self.red_light_ends and not self.use_route:
+            raise ValueError("The ending at a red light needs a route")
         self.print_route = self.config["others"].get("print_route", True)
         self.use_light = self.config["others"].get("light_input", False)
         if self.use_light and not self.use_route:

@@ -14,7 +14,7 @@ from ppo_implementation.ppo_experiment import PPOExperiment
 from ppo_implementation.ppo_reward import GAMMA
 from ppo_implementation.ppo_reward_v3 import LANE_PENALTIES, RewardV3
 from tests.driving import (
-    SETTINGS, SMALL_ENDS, STEP, Junction, JunctionPoint, Light, always, drive, move, on_road, stop_after, there_and_back, through_junction)
+    SETTINGS, SMALL_ENDS, STEP, V2_RED_LIGHT, Junction, JunctionPoint, Light, always, drive, move, on_road, stop_after, there_and_back, through_junction)
 
 WEIGHTS = SETTINGS["env_config"]["experiment"]["others"]["reward_weights"]
 
@@ -170,11 +170,40 @@ class TestRedLight(unittest.TestCase):
         self.assertAlmostEqual(len(steps) * STEP * 20 / 3.6, 28, delta=0.3)
         self.assertIn("done_red_light", output)
 
-    def test_needs_the_v3_reward(self):
-        config = copy.deepcopy(SMALL_ENDS["env_config"]["experiment"])
-        config["others"]["reward"] = "v2"
+    def test_ending_needs_a_route(self):
+        config = copy.deepcopy(V2_RED_LIGHT["env_config"]["experiment"])
+        config["others"].update(route=False, light_input=False)
         with self.assertRaises(ValueError):
             PPOExperiment(config)
+
+
+class TestRedLightWithV2(unittest.TestCase):
+    def test_ends_the_episode(self):
+        steps, experiment, output = drive(on_road(), light=Light(30), seconds=12, settings=V2_RED_LIGHT)
+        self.assertTrue(experiment.done_red_light and experiment.is_failure())
+        self.assertFalse(experiment.is_truncated())
+        self.assertEqual((steps[-1]["end"], count(steps, "end")), (-100, 1))
+        self.assertAlmostEqual(len(steps) * STEP * 20 / 3.6, 28, delta=0.3)
+        self.assertIn("done_red_light", output)
+
+    def test_green_and_yellow(self):
+        for state in (carla.TrafficLightState.Green, carla.TrafficLightState.Yellow):
+            light = Light(30)
+            light.get_state = lambda state=state: state
+            self.assertEqual(count(drive(on_road(), light=light, seconds=12, settings=V2_RED_LIGHT)[0], "end"), 0)
+
+    def test_waiting_at_the_line(self):
+        # 1 m before the line, for longer than the time for standing still
+        steps, experiment, _ = drive(on_road(speed=stop_after(27)), light=Light(30), seconds=20, settings=V2_RED_LIGHT)
+        self.assertFalse(experiment.is_failure())
+        self.assertEqual(count(steps, "end"), 0)
+
+    def test_off_by_default(self):
+        settings = copy.deepcopy(V2_RED_LIGHT)
+        del settings["env_config"]["experiment"]["others"]["red_light_ends"]
+        steps, experiment, _ = drive(on_road(), light=Light(30), seconds=12, settings=settings)
+        self.assertFalse(experiment.is_failure())
+        self.assertEqual(count(steps, "end"), 0)
 
 
 class TestEndCosts(unittest.TestCase):

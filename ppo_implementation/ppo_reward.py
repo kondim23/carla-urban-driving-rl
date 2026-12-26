@@ -50,12 +50,13 @@ LIGHTS = ("none", "Green", "Yellow", "Red")
 class RewardV2:
     """Computes each part of the reward separately"""
 
-    def __init__(self, rules=None):
+    def __init__(self, rules=None, find_red_lights=False):
         rules = rules or {}
         unknown = set(rules) - set(RULES)
         if unknown:
             raise ValueError("Unknown reward rules: {}".format(sorted(unknown)))
         self.rules = {name: rules.get(name, True) for name in RULES}
+        self.find_red_lights = find_red_lights  # whether to look for crossings of stop lines at red
         self.stop_lines = None
 
     def reset(self):
@@ -69,6 +70,9 @@ class RewardV2:
         self.route = None  # optional, see ppo_route.py
         self.obstacle_gap = None
         self.target = MAX_SPEED
+        self.crossed_red = False
+        self.red_lights = set()  # stop lines that were crossed at red in this episode
+        self.line_positions = {}  # m that the front of the car is past each stop line of the route
 
     def is_waiting(self):
         """Whether the car has to stand still, at a red light or behind a vehicle"""
@@ -146,6 +150,8 @@ class RewardV2:
         if self.rules["obstacles"]:
             path = self.route.get_path(LOOK_AHEAD)
             self.obstacle_gap = min(self.get_vehicle_gap(core, path), self.get_red_light_gap(core, path))
+        if self.find_red_lights:
+            self.crossed_red = self.is_crossing_red(core)
 
     def get_vehicle_gap(self, core, path):
         """Free space in front of the car until the nearest vehicle on its path"""
@@ -218,6 +224,30 @@ class RewardV2:
         vector[-1] = min(1.0, gap / LOOK_AHEAD)
         return vector
 
+    def is_crossing_red(self, core):
+        """Whether the front of the car has just passed a stop line of its route at red. Once for each line"""
+        self.load_stop_lines(core)
+        hero = core.hero
+        position = flat(hero.get_location())
+        front = position + hero.bounding_box.extent.x * flat(hero.get_transform().get_forward_vector())
+        near = np.flatnonzero(
+            (np.linalg.norm(self.stop_lines - position, axis=1) < LOOK_AHEAD)
+            & (self.stop_directions @ self.route.get_direction() > 0.5))
+
+        last, self.line_positions = self.line_positions, {}
+        if len(near) == 0:
+            return False
+        crossed = False
+        _, sides = project(self.route.get_path(LOOK_AHEAD), self.stop_lines[near])
+        for index in near[np.abs(sides) < 1.5]:
+            passed = float(np.dot(front - self.stop_lines[index], self.stop_directions[index]))
+            self.line_positions[index] = passed
+            if (last.get(index, 0.0) < 0 <= passed and index not in self.red_lights
+                    and self.stop_lights[index].get_state() == carla.TrafficLightState.Red):
+                self.red_lights.add(index)
+                crossed = True
+        return crossed
+
     @staticmethod
     def get_thesis_target(core, location, heading):
         """Target speed of the thesis: any vehicle or traffic light within 6 m in front counts"""
@@ -238,8 +268,8 @@ class RewardV2:
 
     def get_end_reward(self, collision, off_road, idle, falling, time_limit):
         if self.rules["endings"]:
-            return END_PENALTY if collision or off_road or idle or falling else 0.0
-        return float(100 * time_limit - 100 * collision - 100 * off_road - 100 * idle - 40 * falling)
+            return END_PENALTY if collision or off_road or idle or falling or self.crossed_red else 0.0
+        return float(100 * time_limit - 100 * (collision + self.crossed_red + off_road + idle) - 40 * falling)
 
     def compute(self, core, speed, steer, collision, off_road, idle, falling, time_limit=False):
         """Returns the parts of the reward and the angle to the lane (None inside a junction)"""

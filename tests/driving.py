@@ -25,6 +25,7 @@ def load(name):
 
 SETTINGS = load("ppo_config_local_v4.yaml")
 SMALL_ENDS = load("ppo_config_local_v5.yaml")  # the same small cost for every bad end
+V2_RED_LIGHT = load("ppo_config_local_v7.yaml")  # the v2 reward, and a red light ends the episode
 STEP = SETTINGS["env_config"]["carla"]["timestep"]  # seconds
 LANE = 3.5  # m, width of a lane
 

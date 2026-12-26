@@ -1,0 +1,12 @@
+# Local settings with an ending at red lights. The rest is the same as in ppo_config_local_v3.yaml
+base: "ppo_config_local_v3.yaml"
+
+debugging:
+  seed: 1  # the start weights of the network and the random part of its actions
+
+env_config:
+  experiment:
+    background_activity:
+      seed: 1  # the other vehicles
+    others:
+      red_light_ends: True  # crossing the stop line at red ends the episode and costs as much as a collision

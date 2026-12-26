@@ -20,8 +20,8 @@ import numpy as np
 import carla
 
 from ppo_implementation.ppo_reward import (
-    JUNCTION_TOLERANCE, LOOK_AHEAD, MAX_OUTSIDE, MAX_SPEED, OFF_ROUTE_LANES, RECOVERY_STEPS, RewardV2, target_speed)
-from ppo_implementation.ppo_route import Route, flat, project
+    JUNCTION_TOLERANCE, MAX_OUTSIDE, MAX_SPEED, OFF_ROUTE_LANES, RECOVERY_STEPS, RewardV2, target_speed)
+from ppo_implementation.ppo_route import Route, flat
 
 LANE_PENALTIES = ("subtract", "multiply")
 WEIGHTS = (
@@ -47,7 +47,7 @@ class RewardV3(RewardV2):
     """The light and vehicle detection and the time to come back are the same as in v2"""
 
     def __init__(self, weights, lane_penalty="subtract"):
-        super().__init__()
+        super().__init__(find_red_lights=True)
         if set(weights) != set(WEIGHTS):
             raise ValueError("Missing or unknown reward weights: {}".format(sorted(set(weights) ^ set(WEIGHTS))))
         if lane_penalty not in LANE_PENALTIES:
@@ -58,9 +58,6 @@ class RewardV3(RewardV2):
     def reset(self):
         super().reset()
         self.free_space = math.inf  # m to the next vehicle, or to the stop line of a red or yellow light
-        self.crossed_red = False
-        self.red_lights = set()  # stop lines that were crossed at red in this episode
-        self.line_positions = {}  # m that the front of the car is past each stop line of the route
 
     def is_waiting(self):
         return self.free_space <= WAITING_DISTANCE
@@ -113,31 +110,6 @@ class RewardV3(RewardV2):
     def find_obstacles(self, core):
         super().find_obstacles(core)
         self.free_space = self.obstacle_gap
-        self.crossed_red = self.is_crossing_red(core)
-
-    def is_crossing_red(self, core):
-        """Whether the front of the car has just passed a stop line of its route at red. Once for each line"""
-        self.load_stop_lines(core)
-        hero = core.hero
-        position = flat(hero.get_location())
-        front = position + hero.bounding_box.extent.x * flat(hero.get_transform().get_forward_vector())
-        near = np.flatnonzero(
-            (np.linalg.norm(self.stop_lines - position, axis=1) < LOOK_AHEAD)
-            & (self.stop_directions @ self.route.get_direction() > 0.5))
-
-        last, self.line_positions = self.line_positions, {}
-        if len(near) == 0:
-            return False
-        crossed = False
-        _, sides = project(self.route.get_path(LOOK_AHEAD), self.stop_lines[near])
-        for index in near[np.abs(sides) < 1.5]:
-            passed = float(np.dot(front - self.stop_lines[index], self.stop_directions[index]))
-            self.line_positions[index] = passed
-            if (last.get(index, 0.0) < 0 <= passed and index not in self.red_lights
-                    and self.stop_lights[index].get_state() == carla.TrafficLightState.Red):
-                self.red_lights.add(index)
-                crossed = True
-        return crossed
 
     def get_end_reward(self, collision, off_road, idle, falling):
         if collision:
