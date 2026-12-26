@@ -272,6 +272,64 @@ class TestExtraScale(unittest.TestCase):
         self.assertEqual(new, old)
 
 
+class TestCommandLayers(unittest.TestCase):
+    SETTINGS = {"extra_scale": 10.0, "command_layers": True}
+
+    def test_same_start_outputs(self):
+        obs = TestJointLayers.observations()
+        usual, split = TestJointLayers.create(extra_scale=10.0), TestJointLayers.create(**self.SETTINGS)
+        for name in ("policy_net", "value_net"):
+            with torch.no_grad():
+                outputs = [model.run(getattr(model, name), obs) for model in (usual, split)]
+            self.assertTrue(torch.equal(*outputs), name)
+
+    def test_direction_chooses_the_layer(self):
+        model, obs = TestJointLayers.create(**self.SETTINGS), TestJointLayers.observations()
+        obs["command"] = torch.eye(4)[[2, 0, 0, 3, 1, 2, 1, 0]]
+        with torch.no_grad():
+            before = model.run(model.policy_net, obs)
+            for i, layer in enumerate(model.policy_net.outputs):
+                layer.bias += 10.0 * (i + 1)
+            change = model.run(model.policy_net, obs) - before
+        expected = torch.tensor([30.0, 10, 10, 40, 20, 30, 20, 10])[:, None].expand(8, 4)
+        self.assertTrue(torch.allclose(change, expected, atol=1e-4))
+
+    def test_only_the_chosen_layers_learn(self):
+        model, obs = TestJointLayers.create(**self.SETTINGS), TestJointLayers.observations()
+        obs["command"] = torch.eye(4)[[1, 1, 3, 1, 3, 3, 1, 3]]
+        batch = {"obs": obs, "value_targets": None}
+        out = model._forward_train(batch)
+        self.assertTrue(torch.allclose(out["action_dist_inputs"], model.run(model.policy_net, obs), atol=1e-6))
+        out["action_dist_inputs"].square().sum().backward()
+        learns = [float(layer.weight.grad.abs().sum()) > 0 for layer in model.policy_net.outputs]
+        self.assertEqual(learns, [False, True, False, True])
+        self.assertGreater(float(model.policy_net.features[1].weight.grad.abs().sum()), 0)
+
+    def test_off_by_default_and_saves(self):
+        self.assertFalse([name for name in TestJointLayers.create().state_dict() if ".outputs" in name])
+        model, obs = TestJointLayers.create(**self.SETTINGS), TestJointLayers.observations()
+        with torch.no_grad():
+            model.policy_net.outputs[1].weight += 0.1
+        with tempfile.TemporaryDirectory() as folder:
+            model.save_to_path(folder)
+            loaded = PPOModel.from_checkpoint(folder)
+        with torch.no_grad():
+            self.assertTrue(torch.equal(model.run(model.policy_net, obs), loaded.run(loaded.policy_net, obs)))
+
+    def test_needs_the_direction(self):
+        with self.assertRaises(ValueError):
+            PPOModel(observation_space=gym.spaces.Box(0, 28, (1, 36, 36), np.uint8),
+                     action_space=gym.spaces.Box(-1, 1, (2,), np.float32), model_config={
+                "conv_filters": [[4, [5, 5], 4], [8, [5, 5], 4], [16, [3, 3], 1]], "num_frames": 4,
+                "command_layers": True})
+
+    def test_settings(self):
+        folder = os.path.join(os.path.dirname(os.path.dirname(os.path.abspath(__file__))), "ppo_implementation")
+        old, new = (load_settings(os.path.join(folder, "ppo_config_local_%s.yaml" % name)) for name in ("v8", "v9"))
+        self.assertTrue(new["model"].pop("command_layers"))
+        self.assertEqual(new, old)
+
+
 class TestDecisionCounts(unittest.TestCase):
     def test_counts_the_input_of_the_decision(self):
         def observation(command, light):

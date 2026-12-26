@@ -1,0 +1,6 @@
+# Local settings with one last layer for each direction (follow, left, right, straight). The rest is the
+# same as in ppo_config_local_v8.yaml
+base: "ppo_config_local_v8.yaml"
+
+model:
+  command_layers: True  # only in the network that chooses the action

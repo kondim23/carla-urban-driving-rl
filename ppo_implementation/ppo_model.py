@@ -1,5 +1,6 @@
 #!/usr/bin/env python
 
+import copy
 import math
 
 import gymnasium as gym
@@ -70,7 +71,7 @@ class CommandNetwork(nn.Module):
     go straight into the last layer. With 'joint_layers', they have a layer of their own ('extra_layer'),
     and more layers combine them with the images before the last one. 'extra_scale' multiplies these numbers.
     Their start weights are divided by it, so that the network starts with the same outputs, but learns
-    faster from them.
+    faster from them. After 'split_output', each direction has its own last layer.
     """
 
     def __init__(self, obs_shape, conv_filters, num_extra, num_outputs, extra_layer=None, joint_layers=(),
@@ -81,6 +82,7 @@ class CommandNetwork(nn.Module):
         size = conv_filters[-1][0]
         self.extra, self.joint = None, None
         self.extra_scale = extra_scale
+        self.num_commands = 0
         inputs = num_extra
         if extra_layer:
             self.extra = nn.Sequential(*dense(num_extra, extra_layer))
@@ -99,14 +101,31 @@ class CommandNetwork(nn.Module):
             first = self.extra[0] if self.extra is not None else self.joint[0] if self.joint is not None else self.output
             first.weight[:, -inputs:] /= extra_scale
 
+    def split_output(self, num_commands):
+        """
+        One last layer for each direction, and the direction chooses the one that gives the output. They
+        start as copies of the present last layer. The direction has to be the first of the other numbers
+        """
+        self.num_commands = num_commands
+        self.outputs = nn.ModuleList(copy.deepcopy(self.output) for _ in range(num_commands))
+        del self.output
+
+    def choose_output(self, joined, command):
+        """'command' has one row for each decision, with 1 for its direction and 0 for the others"""
+        outputs = torch.stack([layer(joined).flatten(1) for layer in self.outputs], dim=1)
+        return outputs[torch.arange(len(outputs), device=outputs.device), command.argmax(dim=1)]
+
     def combine(self, features, extra):
         """From the result of the image layers and the other numbers to the output"""
+        command = extra[:, :self.num_commands]
         extra = extra * self.extra_scale
         if self.extra is not None:
             extra = self.extra(extra)
         joined = torch.cat([features, extra[:, :, None, None]], dim=1)
         if self.joint is not None:
             joined = self.joint(joined.flatten(1))[:, :, None, None]
+        if self.num_commands:
+            return self.choose_output(joined, command)
         return self.output(joined).flatten(1)
 
     def forward(self, image, extra):
@@ -153,6 +172,11 @@ class PPOModel(TorchRLModule, InferenceOnlyAPI, ValueFunctionAPI):
             output.bias[0] += self.model_config.get("initial_pedal", 0.0)
             # Optional start value of the random part of the steering, which is always the second action
             output.bias[num_actions + 1] += math.log(self.model_config.get("initial_steer_std", 1.0))
+
+        if self.model_config.get("command_layers", False):
+            if "command" not in self.extra_inputs:
+                raise ValueError("'command_layers' needs the direction as input. Set 'route: True' in the settings.")
+            self.policy_net.split_output(self.observation_space["command"].shape[0])
 
     def get_non_inference_attributes(self):
         return ["value_net"]
