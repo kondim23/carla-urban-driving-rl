@@ -25,10 +25,11 @@ from ppo_implementation.ppo_green_area import GreenArea
 from ppo_implementation.ppo_local_run import get_kl_factor, start_from
 from ppo_implementation.ppo_model import PPOModel
 from ppo_implementation.ppo_route import Route
+from ppo_implementation.ppo_turn_starts import FURTHEST, NEAREST, TurnStarts
 from rllib_integration.carla_core import CarlaCore
 from tests.driving import (
-    STEP, Crossing, CrossingPoint, Junction, JunctionPoint, TCrossing, always, drive, get_total, load, move, on_road,
-    there_and_back, through_crossing, through_junction)
+    STEP, Crossing, CrossingPoint, EndPoint, Junction, JunctionPoint, TCrossing, always, drive, get_total, load, move,
+    on_road, there_and_back, through_crossing, through_junction)
 from tests.test_route import FakeMap
 
 JUNCTION_END = JunctionPoint.end  # m
@@ -39,6 +40,8 @@ V8, LANE_STAGE, ROUTE_STAGE, OWN_LANE, OWN_LANE_ROUTE = (
 DRIVING = load("ppo_config_local_v16.yaml")
 ANY_PLACE = load("ppo_config_local_v17.yaml")
 ALL_WAYS = load("ppo_config_local_v18.yaml")
+TURN_STARTS = load("ppo_config_local_v19.yaml")
+TWO_TOWNS = load("ppo_config_local_v20.yaml")
 
 
 class TestSettings(unittest.TestCase):
@@ -447,6 +450,88 @@ class TestStartFrom(unittest.TestCase):
             self.assertEqual(get_kl_factor(os.path.join(folder, "checkpoint_000001")), 0.2)
             with self.assertRaises(ValueError):
                 get_kl_factor(os.path.join(folder, "checkpoint_000009"))
+
+
+class TestTurnStarts(unittest.TestCase):
+    """Starts before the junctions where the road only goes to the left or to the right"""
+
+    @staticmethod
+    def get_starts(point):
+        ways = [(point(50.5, turn), point(80.0, turn)) for turn in point.turns]
+        return TurnStarts(SimpleNamespace(get_topology=lambda: ways + [(point(1.0), point(50.0))]))
+
+    def test_only_left_or_right(self):
+        starts = self.get_starts(EndPoint)
+        self.assertEqual({turn: len(lanes) for turn, lanes in starts.lanes.items()}, {"left": 1, "right": 1})
+        places = [starts.choose().location.x for _ in range(200)]
+        self.assertEqual(starts.counts, {"left": 100, "right": 100})
+        self.assertTrue(all(50 - FURTHEST - 1 <= x <= 50 - NEAREST + 1 for x in places))
+        self.assertGreater(max(places) - min(places), 15)
+
+    def test_no_start_where_the_road_goes_straight_on(self):
+        self.assertIsNone(self.get_starts(CrossingPoint).choose())
+
+    def test_settings(self):
+        for settings, towns in ((TURN_STARTS, ["Town05_Opt"]), (TWO_TOWNS, ["Town05_Opt", "Town03_Opt"])):
+            experiment = PPOExperiment(settings["env_config"]["experiment"])
+            self.assertEqual(experiment.config["hero"]["random_start"]["turn_starts"], 0.5)
+            self.assertTrue(experiment.config["hero"]["random_start"]["equal_lane_time"])
+            self.assertTrue(experiment.reward_v2.all_ways)
+            self.assertEqual(experiment.config["town"], towns)
+        self.assertEqual(experiment.config["change_town_seconds"], 800)
+        self.assertNotIn("turn_starts", ALL_WAYS["env_config"]["experiment"]["hero"]["random_start"])
+
+
+class TestTwoTowns(unittest.TestCase):
+    def setUp(self):
+        self.core = core = CarlaCore.__new__(CarlaCore)
+        core.config = {"timestep": 0.05}
+        core.town, core.town_ticks, core.world = None, 0, mock.Mock()
+        core.hero = self.hero = mock.Mock()
+        core.traffic_manager = self.traffic_manager = mock.Mock()
+        core.experiment_config = {"town": ["A", "B"], "change_town_seconds": 800}
+
+        def load_town(config):
+            core.town, core.town_ticks = core.choose_town(config["town"]), 0
+        core.setup_experiment = mock.Mock(side_effect=load_town)
+
+    def test_towns_take_turns(self):
+        self.core.town = "A"
+        self.core.town_ticks = 15999
+        self.core.change_town()
+        self.assertEqual(self.core.town, "A")
+        self.hero.destroy.assert_not_called()
+        towns = []
+        for _ in range(4):
+            self.core.town_ticks = 16000
+            self.core.change_town()
+            towns.append(self.core.town)
+        self.assertEqual(towns, ["B", "A", "B", "A"])
+        self.hero.destroy.assert_called_once()
+        self.assertIsNone(self.core.hero)
+        self.traffic_manager.shut_down.assert_called_once()
+
+    def test_without_the_setting_the_town_stays(self):
+        self.core.town_ticks = 10 ** 9
+        for config in ({"town": ["A", "B"]}, {"town": ["A"], "change_town_seconds": 800}):
+            self.core.experiment_config = config
+            self.core.change_town()
+        self.core.setup_experiment.assert_not_called()
+
+    def test_first_town_is_random(self):
+        self.assertEqual({self.core.choose_town(["A", "B"]) for _ in range(100)}, {"A", "B"})
+
+    def test_lights_are_read_again(self):
+        reward = PPOExperiment(ALL_WAYS["env_config"]["experiment"]).reward_v2
+        world = mock.Mock()
+        world.get_actors.return_value.filter.return_value = []
+        core = SimpleNamespace(map=object(), world=world)
+        for _ in range(3):
+            reward.load_stop_lines(core)
+        self.assertEqual(world.get_actors.call_count, 1)
+        core.map = object()
+        reward.load_stop_lines(core)
+        self.assertEqual(world.get_actors.call_count, 2)
 
 
 if __name__ == "__main__":

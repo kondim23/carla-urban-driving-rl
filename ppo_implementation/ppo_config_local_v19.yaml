@@ -1,0 +1,10 @@
+# Local settings for a training from new weights, with more starts before turns: half of the episodes start 10 to 30 m
+# before a junction where the road only goes to the left or to the right. The rest is the same as in
+# ppo_config_local_v18.yaml. No --start-from
+base: "ppo_config_local_v18.yaml"
+
+env_config:
+  experiment:
+    hero:
+      random_start:
+        turn_starts: 0.5  # share of the starts. Left and right lanes of these junctions are used equally often

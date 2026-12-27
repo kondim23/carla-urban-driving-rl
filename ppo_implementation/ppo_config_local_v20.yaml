@@ -1,0 +1,8 @@
+# Local settings for a training from new weights in two towns, which change after the same driving time. The rest is
+# the same as in ppo_config_local_v19.yaml. No --start-from
+base: "ppo_config_local_v19.yaml"
+
+env_config:
+  experiment:
+    town: ["Town05_Opt", "Town03_Opt"]
+    change_town_seconds: 800  # simulated, 10 rounds of 400 decisions. The change happens after the present episode

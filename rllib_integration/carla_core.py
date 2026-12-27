@@ -15,6 +15,7 @@ from rllib_integration.sensors.sensor_interface import SensorInterface
 from rllib_integration.sensors.factory import SensorFactory
 from rllib_integration.helper import join_dicts
 from rllib_integration.dynamic_weather import Weather
+from ppo_implementation.ppo_turn_starts import TurnStarts
 
 IS_WINDOWS = os.name == "nt"
 
@@ -82,6 +83,11 @@ class CarlaCore:
         self.num_starts = 0
         self.lane_ticks = {True: 0.0, False: 0.0}  # driven after starts without and with a lane to the left
         self.no_left_lane = None  # the kind of the present start
+        self.experiment_config = None
+        self.town = None
+        self.town_ticks = 0  # driven since the town was loaded
+        self.traffic_manager = None
+        self.turn_starts = None
         self.dynamic_weather = False
         self.elapsed_time = 0.0
         self.speed_factor = 1.0
@@ -197,7 +203,9 @@ class CarlaCore:
         """Initialize the hero and sensors"""
 
         # Loading a town is slow, so it is skipped when the server has just opened the right one
-        town = random.choice(experiment_config["town"])
+        self.experiment_config = experiment_config
+        self.town = town = self.choose_town(experiment_config["town"])
+        self.town_ticks = 0
         if self.world.get_map().name.split("/")[-1] != town or not self.config["enable_map_assets"]:
             self.world = self.client.load_world(
                 map_name = town,
@@ -206,6 +214,7 @@ class CarlaCore:
 
         self.map = self.world.get_map()
         self.spectator = None
+        self.turn_starts = None  # of this map, see reset_hero()
 
         # Choose the weather of the simulation
 
@@ -237,6 +246,29 @@ class CarlaCore:
             experiment_config["background_activity"]["n_walkers"],
         )
 
+
+    def choose_town(self, towns):
+        """A random town at the start, and then the next one of the list"""
+        if self.town in towns:
+            return towns[(towns.index(self.town) + 1) % len(towns)]
+        return random.choice(towns)
+
+    def change_town(self):
+        """Loads the next town when the car has driven long enough in this one. Only between two episodes"""
+        seconds = self.experiment_config.get("change_town_seconds")
+        if (not seconds or len(self.experiment_config["town"]) < 2
+                or self.town_ticks * self.config["timestep"] < seconds):
+            return
+        if self.hero is not None:
+            self.hero.destroy()
+            self.hero = None
+        if self.traffic_manager is not None:  # the client crashes if it still runs while a town is loaded
+            self.traffic_manager.shut_down()
+            self.traffic_manager = None
+        self.world.tick()
+        self.setup_experiment(self.experiment_config)
+        print("Changed the town: " + self.town)
+        self.world.tick()
 
     def set_green_lights(self):
         """All traffic lights turn green and stay green"""
@@ -319,6 +351,7 @@ class CarlaCore:
         self.sensor_interface.destroy()
 
         self.world.tick()
+        self.change_town()
 
         # Part 2: Spawn the ego vehicle
         user_spawn_points = hero_config["spawn_points"]
@@ -361,6 +394,12 @@ class CarlaCore:
         if random_start.get("equal_lane_time", False):
             kind = self.choose_lane_kind()
             spawn_points.sort(key=lambda transform: self.has_no_left_lane(transform) != kind)
+        if random.random() < random_start.get("turn_starts", 0.0):
+            if self.turn_starts is None:
+                self.turn_starts = TurnStarts(self.map)
+            start = self.turn_starts.choose()
+            if start is not None:
+                spawn_points.insert(0, start)
         for i in range(0,len(spawn_points)):
             next_spawn_point = spawn_points[i % len(spawn_points)]
             self.hero = self.spawn_hero(next_spawn_point, hero_config.get("random_start"))
@@ -480,6 +519,7 @@ class CarlaCore:
 
         # Tick once the simulation
         frame = self.world.tick()
+        self.town_ticks += 1
         if self.no_left_lane is not None:
             self.lane_ticks[self.no_left_lane] += 1
 

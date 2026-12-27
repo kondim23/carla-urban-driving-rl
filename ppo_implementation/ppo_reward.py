@@ -74,6 +74,7 @@ class RewardV2:
         self.all_ways = all_ways  # whether every lane and every way through a junction pays, see ppo_green_area.py
         self.recovery_steps = round(recovery_seconds / STEP_SECONDS)
         self.stop_lines = None
+        self.stop_lines_map = None  # they are read again in another town
 
     def reset(self):
         self.last_location = None
@@ -231,8 +232,9 @@ class RewardV2:
         return gap
 
     def load_stop_lines(self, core):
-        """Reads the stop lines of all traffic lights, once"""
-        if self.stop_lines is None:
+        """Reads the stop lines of all traffic lights, once for each town"""
+        if self.stop_lines is None or self.stop_lines_map is not core.map:
+            self.stop_lines_map = core.map
             lights = core.world.get_actors().filter("traffic.traffic_light*")
             lines = [(light, stop.transform) for light in lights for stop in light.get_stop_waypoints()]
             self.stop_lights = [light for light, _ in lines]
