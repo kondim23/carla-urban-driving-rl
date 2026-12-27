@@ -1,0 +1,12 @@
+# Local settings for the second stage of training in steps: keep the lane, also straight on through the junctions, in
+# two towns. An episode ends without a cost where the lane only goes to the left or to the right. The rest is the same
+# as in ppo_config_local_v21.yaml. Start it from a trained network with --start-from
+base: "ppo_config_local_v21.yaml"
+
+env_config:
+  experiment:
+    hero:
+      random_start:
+        turn_starts: 0.0
+    others:
+      same_lane: True

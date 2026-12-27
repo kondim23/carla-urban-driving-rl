@@ -43,7 +43,8 @@ class PPOExperiment(BaseExperiment):
         own_lane_only = self.config["others"].get("own_lane_only", False)
         options = {name: self.config["others"][name]
                    for name in ("change_lanes", "crash_penalty", "idle_cost", "driving_bonus",
-                                "lane_centre_cost", "all_ways", "one_lane", "other_lane_seconds", "other_lane_penalty")
+                                "lane_centre_cost", "all_ways", "one_lane", "other_lane_seconds", "other_lane_penalty",
+                                "same_lane")
                    if name in self.config["others"]}
         if options and reward != "v2":
             raise ValueError("Only the v2 reward has these settings: {}".format(sorted(options)))
@@ -53,6 +54,8 @@ class PPOExperiment(BaseExperiment):
             raise ValueError("'all_ways' needs a route")
         if options.get("one_lane") and not options.get("all_ways"):
             raise ValueError("'one_lane' needs 'all_ways'")
+        if options.get("same_lane") and not options.get("one_lane"):
+            raise ValueError("'same_lane' needs 'one_lane'")
         self.reward_v2 = None  # the v2 or the v3 reward, which have the same functions
         if reward == "v2":
             self.reward_v2 = RewardV2(
@@ -129,6 +132,7 @@ class PPOExperiment(BaseExperiment):
         self.done_time_episode = False
         self.done_off_road = False
         self.done_red_light = False
+        self.done_must_turn = False
         self.reward_terms = {}
         self.decision_terms = {}  # sums of all ticks of the last decision
         self.decision_speeds = []  # km/h, one value per tick of the last decision
@@ -246,20 +250,24 @@ class PPOExperiment(BaseExperiment):
 
         if self.reward_v2 is not None:
             self.done_off_road = self.reward_v2.is_off_road(core)
+            self.done_must_turn = self.reward_v2.must_turn()
         if self.red_light_ends:
             self.done_red_light = self.reward_v2.crossed_red
 
         #done if car is idle, collided, fell through graphics, reached max episode time or, except with the thesis reward, left the road
-        return self.is_failure() or self.done_time_episode
+        return self.is_failure() or self.done_time_episode or self.done_must_turn
 
     def is_failure(self):
         return (self.done_time_idle or self.done_falling or self.done_off_road or self.done_red_light
                 or self.collision)
 
     def is_truncated(self):
-        """With the v2 and v3 rewards, reaching the time limit is not an ending that the agent caused"""
+        """
+        With the v2 and v3 rewards, reaching the time limit is not an ending that the agent caused, and with
+        'same_lane' neither is a place where the car has to turn. The reward after it still counts for the training
+        """
         return (self.reward_v2 is not None and self.reward_v2.rules["endings"]
-                and self.done_time_episode and not self.is_failure())
+                and (self.done_time_episode or self.done_must_turn) and not self.is_failure())
 
     def compute_reward_v2(self, core):
         self.last_velocity = self.get_speed(core.hero)
@@ -271,7 +279,7 @@ class PPOExperiment(BaseExperiment):
         self.last_heading_deviation = 0 if angle is None else abs(angle)
 
         for name in ("collision", "done_off_road", "done_time_idle", "done_falling", "done_red_light",
-                     "done_time_episode"):
+                     "done_time_episode", "done_must_turn"):
             if getattr(self, name):
                 print("Episode end: " + name)
         return self.reward_scale * sum(self.reward_terms.values())

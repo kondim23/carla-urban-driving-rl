@@ -14,7 +14,7 @@ import numpy as np
 
 import carla
 
-from ppo_implementation.ppo_route import flat
+from ppo_implementation.ppo_route import flat, get_command
 
 LENGTH_AHEAD = 30.0  # m around the car where the area is known
 LONGEST_WAY = 40  # points of about 1 m in front of the car, so that no way leads around a block
@@ -23,6 +23,7 @@ EDGE = 2.5  # m, more than the distance between two points
 HALF_POINT = 1.05  # m, half the length of the road that belongs to one point
 JUNCTION_TOLERANCE = 1.5  # m. The lanes inside a junction do not cover its whole surface
 JUNCTION_LANES = 1.5  # lane widths from a way through the junction, for the space between two ways
+LONGEST_JUNCTION = 200  # points of about 1 m
 DRIVABLE = carla.LaneType.Driving | carla.LaneType.Parking
 
 
@@ -142,10 +143,18 @@ class OneLaneArea(GreenArea):
     """
     Only one lane of the green area: the one of the start point, until the next junction. Inside a junction every
     way is right, and after it the lane where the car comes out is the next one.
+
+    With 'same_lane', a car that drives straight on has to come out in the lane that its lane leads to. After a turn
+    every lane is still right. 'must_turn' tells that the car has reached a junction where its lane only goes to the left or to the right.
     """
 
-    def __init__(self, map_, location):
+    def __init__(self, map_, location, same_lane=False):
         super().__init__(map_, location)
+        self.same_lane = same_lane
+        self.must_turn = False
+        self.next_lanes = []  # first points of the lanes after this junction
+        self.road_before = None  # the road that led to this junction
+        self.yaw_before = 0.0  # degrees
         start = map_.get_waypoint(location, lane_type=carla.LaneType.Driving)
         self.lane = None if start.is_junction else start  # the point of the lane next to the car
 
@@ -155,8 +164,22 @@ class OneLaneArea(GreenArea):
         position = flat(location)
         nearest = self.map.get_waypoint(location, lane_type=carla.LaneType.Driving)
         if nearest is None or nearest.is_junction:
+            if self.same_lane and self.lane is not None:
+                self.road_before = self.lane.road_id
+                self.yaw_before = self.lane.transform.rotation.yaw
+                self.next_lanes = self.get_lanes_straight_on(self.lane)
+                self.must_turn = not self.next_lanes
             self.lane = None
             return
+        if self.lane is None and self.next_lanes:
+            if (nearest.road_id == self.road_before != self.next_lanes[0].road_id
+                    or self.get_distance(nearest, position) > nearest.lane_width / 2 + HALF_POINT):
+                return  # still at the start of the junction, or between its ways
+            if self.has_turned(nearest, heading):
+                self.lane = nearest
+            else:
+                self.lane = min(self.next_lanes, key=lambda lane: self.get_distance(lane, position))
+            self.next_lanes = []
         if self.lane is None or not self.follow_lane(position):
             self.lane = self.get_nearest_lane(position)
             if self.lane is None:
@@ -172,6 +195,29 @@ class OneLaneArea(GreenArea):
     @staticmethod
     def get_distance(waypoint, position):
         return float(np.linalg.norm(flat(waypoint.transform.location) - position))
+
+    def has_turned(self, lane, heading):
+        """Whether both the car and the lane next to it have gone to the same side since the road before the junction"""
+        turn = get_command(self.yaw_before, math.degrees(math.atan2(heading[1], heading[0])))
+        return turn != "straight" and turn == get_command(self.yaw_before, lane.transform.rotation.yaw)
+
+    @staticmethod
+    def get_lanes_straight_on(lane):
+        """The first points after the junction in front of this lane, without the ways to the left or to the right"""
+        found, points = [], [lane]
+        for _ in range(LONGEST_JUNCTION):
+            following = {}
+            for point in points:
+                for option in point.next(1.0):
+                    if point.is_junction and not option.is_junction:
+                        if get_command(lane.transform.rotation.yaw, option.transform.rotation.yaw) == "straight":
+                            found.append(option)
+                    else:
+                        following[GreenArea.get_key(option)] = option
+            points = list(following.values())
+            if not points:
+                break
+        return found
 
     def get_nearest_lane(self, position):
         """The nearest lane with the direction of the car"""

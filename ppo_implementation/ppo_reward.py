@@ -57,7 +57,7 @@ class RewardV2:
                  own_lane_only=False, recovery_seconds=RECOVERY_STEPS * STEP_SECONDS, change_lanes=False,
                  crash_penalty=-END_PENALTY, idle_cost=0.0, driving_bonus=0.0, lane_centre_cost=1.0,
                  all_ways=False, one_lane=False, other_lane_seconds=RECOVERY_STEPS * STEP_SECONDS,
-                 other_lane_penalty=-END_PENALTY):
+                 other_lane_penalty=-END_PENALTY, same_lane=False):
         rules = rules or {}
         unknown = set(rules) - set(RULES)
         if unknown:
@@ -74,6 +74,7 @@ class RewardV2:
         self.lane_centre_cost = lane_centre_cost  # at each step at the edge of the lane, 0: every place is the same
         self.all_ways = all_ways  # whether every lane and every way through a junction pays, see ppo_green_area.py
         self.one_lane = one_lane  # with 'all_ways': only the lane of the start pays, until the next junction
+        self.same_lane = same_lane  # with 'one_lane': also straight on through a junction, see ppo_green_area.py
         self.other_lane_penalty = other_lane_penalty  # after too much time in another lane of the direction
         self.other_lane_limit = round(other_lane_seconds / STEP_SECONDS)
         self.recovery_steps = round(recovery_seconds / STEP_SECONDS)
@@ -102,6 +103,10 @@ class RewardV2:
         """Whether the car has to stand still, at a red light or behind a vehicle"""
         return self.target < 1.0
 
+    def must_turn(self):
+        """Whether the lane of the car only goes to the left or to the right here, with 'same_lane'"""
+        return self.same_lane and self.green_area is not None and self.green_area.must_turn
+
     def get_outside_distance(self, core):
         """Meters outside the lanes, or too far from the route. 0 where the car is allowed to drive"""
         if self.green_area is not None:
@@ -122,7 +127,8 @@ class RewardV2:
     def plan_route(self, core, location):
         self.route = Route(core.map, location, self.prefer_straight)
         if self.all_ways and self.green_area is None:
-            self.green_area = (OneLaneArea if self.one_lane else GreenArea)(core.map, location)
+            self.green_area = (OneLaneArea(core.map, location, self.same_lane) if self.one_lane
+                               else GreenArea(core.map, location))
             self.update_green_area(core)
 
     def update_green_area(self, core):

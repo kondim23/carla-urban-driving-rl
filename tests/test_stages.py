@@ -43,6 +43,7 @@ ALL_WAYS = load("ppo_config_local_v18.yaml")
 TURN_STARTS = load("ppo_config_local_v19.yaml")
 TWO_TOWNS = load("ppo_config_local_v20.yaml")
 ONE_LANE = load("ppo_config_local_v21.yaml")
+SAME_LANE = load("ppo_config_local_v22.yaml")
 
 
 class TestSettings(unittest.TestCase):
@@ -648,6 +649,76 @@ class TestOneLane(unittest.TestCase):
                 self.assertEqual((in_other_lane, outside), (expected, 1.75 if expected else 0.0), x)
             elif 51 < x < 69:
                 self.assertEqual((in_other_lane, outside), (False, 0.0), x)
+
+
+class TestSameLane(unittest.TestCase):
+    """The car has to stay in its lane straight on through a junction, but not when it turns"""
+
+    def test_settings(self):
+        experiment = PPOExperiment(SAME_LANE["env_config"]["experiment"])
+        self.assertTrue(experiment.reward_v2.same_lane)
+        self.assertEqual(experiment.config["hero"]["random_start"]["turn_starts"], 0)
+        self.assertFalse(PPOExperiment(ONE_LANE["env_config"]["experiment"]).reward_v2.same_lane)
+        settings = copy.deepcopy(SAME_LANE["env_config"]["experiment"])
+        settings["others"]["one_lane"] = False
+        with self.assertRaises(ValueError):
+            PPOExperiment(settings)
+
+    def test_change_of_lane_in_a_junction(self):
+        """A junction between x=50 and x=70. The car stays in its lane, or changes in the junction or before it"""
+        with mock.patch.object(RoadPoint, "is_junction", property(lambda point: 50 <= point.x < 70)):
+            for start in (0.0, 3.5):
+                other = 3.5 - start
+                for change in (None, 60, 40):
+                    area = OneLaneArea(StraightRoad(), carla.Location(x=20, y=start), same_lane=True)
+                    for x in np.arange(20, 110, 0.25):
+                        moved = change is not None and x >= change
+                        area.update(carla.Location(x=float(x), y=other if moved else start), np.array([1.0, 0.0]))
+                        self.assertFalse(area.must_turn)
+                        if not 48 < x < 71:
+                            self.assertEqual((area.in_other_lane, round(area.outside, 2)),
+                                             (moved, 1.75 if moved else 0.0), (start, change, x))
+                        elif 51 < x < 69:
+                            self.assertEqual((area.in_other_lane, area.outside), (False, 0.0), x)
+
+    def test_edge_of_a_junction(self):
+        """There, the nearest point can be on the road before the junction again"""
+        with mock.patch.object(RoadPoint, "is_junction", property(lambda point: 50 <= point.x < 70)):
+            area = OneLaneArea(StraightRoad(), carla.Location(x=20), same_lane=True)
+            before = RoadPoint(49, 0)
+            before.road_id = 0
+            area.lane = before
+            for point in (RoadPoint(50, 0), before, RoadPoint(51, 0), before, RoadPoint(60, 0), RoadPoint(72, 0)):
+                with mock.patch.object(area.map, "get_waypoint", return_value=point):
+                    area.update(carla.Location(x=point.x), np.array([1.0, 0.0]))
+                self.assertEqual((area.outside, area.must_turn), (0.0, False), point.x)
+            self.assertEqual(area.lane.x, 72)
+
+    def test_straight_on(self):
+        steps, experiment, _ = drive(through_crossing("straight"), road=Crossing, settings=SAME_LANE, seconds=16.0, way=0)
+        self.assertFalse(experiment.is_failure() or experiment.done_must_turn)
+        self.assertEqual(sum(t["outside"] for t in steps), 0)
+
+    def test_turn_where_the_lane_goes_straight_on(self):
+        """Every lane after it is right"""
+        for turn in ("left", "right"):
+            steps, experiment, _ = drive(
+                through_crossing(turn), road=Crossing, settings=SAME_LANE, seconds=16.0, way=0)
+            self.assertFalse(experiment.is_failure() or experiment.done_must_turn)
+            self.assertEqual(sum(t["outside"] for t in steps), 0)
+            self.assertGreater(min(sum(t.values()) for t in steps[1:]), 1.9)
+
+    def test_only_turns(self):
+        """The episode ends at the junction, without a cost, and the training still counts the reward after it"""
+        for turn in ("left", "right"):
+            steps, experiment, _ = drive(
+                through_crossing(turn), road=TCrossing, settings=SAME_LANE, seconds=16.0, way=0)
+            self.assertTrue(experiment.done_must_turn)
+            self.assertFalse(experiment.is_failure())
+            self.assertTrue(experiment.is_truncated())
+            self.assertEqual(steps[-1]["end"], 0)
+            self.assertGreater(sum(steps[-1].values()), 1.9)
+            self.assertLess(len(steps) * STEP, 12)
 
 
 if __name__ == "__main__":

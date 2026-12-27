@@ -66,7 +66,8 @@ def create(ticks, max_time_idle=1000, max_time_episode=1000, **core):
     experiment.reset()
     experiment.last_images = np.zeros((1, 8, 8), np.uint8)
     experiment.reward_v2 = SimpleNamespace(
-        rules={"endings": True, "lane": True}, is_waiting=lambda: False, is_off_road=lambda core: False)
+        rules={"endings": True, "lane": True}, is_waiting=lambda: False, is_off_road=lambda core: False,
+        must_turn=lambda: False)
     env = CarlaEnv.__new__(CarlaEnv)
     env.ticks_per_decision, env.experiment, env.core = ticks, experiment, FakeCore(**core)
     return env
