@@ -117,7 +117,8 @@ class RewardV3(RewardV2):
         ends = {"off_road": off_road, "standing_still": idle, "falling": falling}
         return -max((self.weights[name] for name, ended in ends.items() if ended), default=0.0)
 
-    def compute(self, core, speed, steer, collision, off_road, idle, falling, time_limit=False):
+    def compute(self, core, speed, steer, collision, off_road, idle, falling, time_limit=False,
+                is_idling=False):
         """Returns the parts of the reward and the angle to the lane"""
         weights = self.weights
         terms = dict.fromkeys(("progress", "speed", "lane_centre", "heading", "outside"), 0.0)

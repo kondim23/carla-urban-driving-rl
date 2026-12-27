@@ -1,0 +1,19 @@
+# Local settings for a training from new weights: drive, do not stand still and stay on the road. Every lane with the
+# direction of the car is right. Standing still costs the most, a crash costs less. The driving time is the same in
+# both kinds of lane, as in ppo_config_local_v15.yaml. No --start-from
+base: "ppo_config_local_v15.yaml"
+
+env_config:
+  experiment:
+    hero:
+      random_start:
+        grow_episodes: 100  # the difficult starts begin small
+    others:
+      change_lanes: True  # the route moves to the lane where the car is. Oncoming lanes stay outside
+      recovery_seconds: 10.0  # to come back to the road
+      crash_penalty: 30.0  # collision or off the road. Raised in steps when the car drives well
+      idle_speed: 3.0  # km/h. Crawling counts as standing still
+      idle_grace: 40  # steps, 2 seconds to speed up at the start
+      idle_cost: 1.0  # at each step below idle_speed
+      max_time_idle: 40  # 2 seconds, then the episode ends with -100
+      driving_bonus: 1.0  # at each step along the lane, so that slow or bad driving also pays

@@ -5,6 +5,7 @@ the direction of the route, and the simpler routes. No simulator needed.
 
 Use:  python -m unittest tests.test_stages
 """
+import copy
 import json
 import math
 import os
@@ -25,12 +26,15 @@ from ppo_implementation.ppo_model import PPOModel
 from ppo_implementation.ppo_route import Route
 from rllib_integration.carla_core import CarlaCore
 from tests.driving import (
-    STEP, Junction, JunctionPoint, always, drive, load, move, on_road, there_and_back, through_junction)
+    STEP, Junction, JunctionPoint, always, drive, get_total, load, move, on_road, there_and_back, through_junction)
 from tests.test_route import FakeMap
 
 JUNCTION_END = JunctionPoint.end  # m
 V8, LANE_STAGE, ROUTE_STAGE, OWN_LANE, OWN_LANE_ROUTE = (
     load("ppo_config_local_{}.yaml".format(name)) for name in ("v8", "v10", "v11", "v12", "v13"))
+
+
+DRIVING = load("ppo_config_local_v16.yaml")
 
 
 class TestSettings(unittest.TestCase):
@@ -221,6 +225,79 @@ class TestEqualLaneTime(unittest.TestCase):
             core.lane_ticks[kind] += ticks
             time[kind] += ticks
         self.assertAlmostEqual(time[True] / sum(time.values()), 0.5, delta=0.03)
+
+
+class TestDrivingStage(unittest.TestCase):
+    """Any lane of the direction is right, standing still is the worst and a crash costs less"""
+
+    def value(self, place, **options):
+        return get_total(drive(place, settings=DRIVING, **options)[0])
+
+    def test_settings(self):
+        experiment = PPOExperiment(DRIVING["env_config"]["experiment"])
+        reward, random_start = experiment.reward_v2, experiment.config["hero"]["random_start"]
+        self.assertEqual((reward.change_lanes, reward.recovery_steps, reward.crash_penalty), (True, 200, 30.0))
+        self.assertTrue(random_start["equal_lane_time"])
+        self.assertEqual((random_start["max_side"], random_start["grow_episodes"]), (1.5, 100))
+        settings = copy.deepcopy(OWN_LANE["env_config"]["experiment"])
+        experiment = PPOExperiment(settings)
+        self.assertEqual((experiment.idle_speed, experiment.idle_grace), (1.0, 0))
+        self.assertEqual(experiment.reward_v2.crash_penalty, 100)
+        settings["others"].update(own_lane_only=False, change_lanes=True)
+        with self.assertRaises(ValueError):
+            PPOExperiment(settings)
+        settings = load("ppo_config_local_v4.yaml")["env_config"]["experiment"]
+        settings["others"]["idle_cost"] = 1.0
+        with self.assertRaises(ValueError):
+            PPOExperiment(settings)
+
+    def test_next_lane_is_right(self):
+        steps, experiment, _ = drive(on_road(move(0.0, 3.5, 1.0, 3.0)), settings=DRIVING, seconds=20.0)
+        self.assertFalse(experiment.done_off_road)
+        self.assertEqual(sum(t["missed_turn"] + t["outside"] for t in steps), 0)
+        self.assertAlmostEqual(steps[-1]["lane_centre"], 0, places=3)
+        self.assertGreater(sum(steps[-1].values()), 2)
+        self.assertLess(min(t["lane_centre"] for t in steps), -0.9)
+
+    def test_oncoming_lane_and_pavement_are_outside(self):
+        for side in (-3.5, 7.0):
+            steps, experiment, _ = drive(on_road(move(0.0, side, 1.0, 3.0)), settings=DRIVING, seconds=20.0)
+            self.assertTrue(experiment.done_off_road)
+            self.assertEqual(steps[-1]["end"], -30)
+            self.assertEqual((steps[-1]["driving"], steps[-1]["speed"]), (0, 0))
+
+    def test_crawling_is_standing_still(self):
+        for speed in (0.0, 2.9):
+            steps, experiment, _ = drive(on_road(speed=always(speed)), settings=DRIVING)
+            self.assertTrue(experiment.done_time_idle)
+            self.assertEqual(steps[-1]["end"], -100)
+            self.assertAlmostEqual(len(steps) * STEP, 4.0, delta=0.15)
+            self.assertEqual((steps[30]["idling"], steps[60]["idling"]), (0, -1))
+        self.assertFalse(drive(on_road(speed=always(3.1)), settings=DRIVING)[1].done_time_idle)
+
+    def test_bad_driving_pays(self):
+        """At each step, also slowly, next to the lane line and turned to the side"""
+        for speed in (3.5, 6.0, 10.0, 20.0, 30.0):
+            for side in (0.0, 0.9, 1.5):
+                for steps in (drive(on_road(always(side), always(speed)), settings=DRIVING, seconds=10.0)[0],
+                              drive(on_road(there_and_back(side, change=36 / speed), always(speed)),
+                                    settings=DRIVING, seconds=30.0)[0]):
+                    self.assertGreater(min(sum(terms.values()) for terms in steps), 0.1, (speed, side))
+
+    def test_standing_is_worse_than_a_crash(self):
+        """From every moment on, also with the discount"""
+        drive_on = self.value(on_road())
+        for crash in (0.05, 1.0, 2.0, 4.0):
+            self.assertLess(self.value(on_road(speed=always(0.0))), self.value(on_road(), crash_at=crash))
+            for speed in (3.5, 20.0):
+                self.assertLess(self.value(on_road(speed=always(speed)), crash_at=crash),
+                                self.value(on_road(speed=always(speed))))
+        self.assertGreater(drive_on, 0)
+        # while the car stands, waiting for the end is worse than a crash at any later moment
+        steps = drive(on_road(speed=always(0.0)), settings=DRIVING)[0]
+        for moment in range(40, len(steps) - 1):
+            crash = [dict(steps[moment], idling=0.0, end=-30.0)]
+            self.assertLess(get_total(steps[moment:]), get_total(crash))
 
 
 class TestStartFrom(unittest.TestCase):

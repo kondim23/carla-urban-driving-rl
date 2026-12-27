@@ -75,6 +75,16 @@ The reward is calculated at every simulator step of 0.05 seconds. A decision get
 
 With `own_lane_only: True`, only the lane of the route counts as inside, except at intersections. The next lane of the same road then pays nothing for progress and speed. `recovery_seconds` sets the time to come back.
 
+These settings of the v2 reward are optional:
+
+| Setting | Effect |
+|---|---|
+| `change_lanes` | The route moves to the lane where the car is, if it has the same direction. Needs `own_lane_only` |
+| `crash_penalty` | Cost of a collision, of not returning to the lanes and of falling off the map, instead of 100 |
+| `idle_speed`, `idle_grace` | Speed up to which the car counts as standing still, and the steps at the start that do not count |
+| `idle_cost` | Cost at each step of standing still |
+| `driving_bonus` | Added at each step of driving along the lane |
+
 The target speed is 20 km/h. In front of a red or yellow light, or behind a vehicle on the path of the car, up to 20 m ahead, it falls to the speed from which the car can still stop 2 m before it.
 
 #### The v3 reward
@@ -166,6 +176,7 @@ The settings files are in `ppo_implementation/`:
 | `ppo_config_local_v13.yaml` | Optional: the second stage with the same lane rule. It builds on v12 |
 | `ppo_config_local_v14.yaml` | Optional: the first stage with the lane rule of v12 and at least 80% of the starts in a lane with another one to its left |
 | `ppo_config_local_v15.yaml` | Optional: the first stage with the lane rule of v12 and the same driving time after starts in lanes with and without another one to their left |
+| `ppo_config_local_v16.yaml` | Optional: driving from new weights. Every lane with the direction of the car is right, standing still costs the most and a crash less. It builds on v15 |
 | `ppo_config_local_v2.yaml` | The v2 reward, the route and the added inputs, with one decision every 0.05 seconds. It builds on `ppo_config_local.yaml` |
 | `ppo_config_local.yaml` | Values for one computer with a small GPU: one simulator, one town (Town05), 30 other vehicles and a learning rate of 0.00005 |
 | `ppo_config.yaml` | The settings of the thesis, with five towns and 100 vehicles. This larger setup has not been tested yet with the current versions, and Town07 needs the additional maps of CARLA |

@@ -25,6 +25,8 @@ class PPOExperiment(BaseExperiment):
 
         self.pack_images = self.config["others"].get("pack_images", False)  # see ppo_pictures.py
         self.max_time_idle = self.config["others"]["max_time_idle"]
+        self.idle_speed = self.config["others"].get("idle_speed", 1.0)  # km/h, up to here the car stands still
+        self.idle_grace = self.config["others"].get("idle_grace", 0)  # steps to speed up at the start
         self.max_time_episode = self.config["others"]["max_time_episode"]
         self.allowed_types = [carla.LaneType.Driving, carla.LaneType.Parking]
         self.last_heading_deviation = 0
@@ -39,11 +41,18 @@ class PPOExperiment(BaseExperiment):
         turn_bonus = self.config["others"].get("turn_bonus", 0.0)
         prefer_straight = self.config["others"].get("prefer_straight", False)
         own_lane_only = self.config["others"].get("own_lane_only", False)
+        options = {name: self.config["others"][name]
+                   for name in ("change_lanes", "crash_penalty", "idle_cost", "driving_bonus")
+                   if name in self.config["others"]}
+        if options and reward != "v2":
+            raise ValueError("Only the v2 reward has these settings: {}".format(sorted(options)))
+        if options.get("change_lanes") and not own_lane_only:
+            raise ValueError("'change_lanes' needs 'own_lane_only'")
         self.reward_v2 = None  # the v2 or the v3 reward, which have the same functions
         if reward == "v2":
             self.reward_v2 = RewardV2(
                 self.config["others"].get("reward_rules"), self.red_light_ends, turn_bonus, prefer_straight,
-                own_lane_only, self.config["others"].get("recovery_seconds", 10.0))
+                own_lane_only, self.config["others"].get("recovery_seconds", 10.0), **options)
         elif reward == "v3":
             self.reward_v2 = RewardV3(
                 self.config["others"]["reward_weights"], self.config["others"].get("lane_penalty", "subtract"),
@@ -220,7 +229,8 @@ class PPOExperiment(BaseExperiment):
         """Returns whether or not the experiment has to end"""
         hero = core.hero
         self.done_time_idle = self.max_time_idle < self.time_idle
-        if self.get_speed(hero) > 1.0 or (self.reward_v2 is not None and self.reward_v2.is_waiting()):
+        if (self.get_speed(hero) > self.idle_speed or self.time_episode < self.idle_grace
+                or (self.reward_v2 is not None and self.reward_v2.is_waiting())):
             self.time_idle = 0
         else:
             self.time_idle += 1
@@ -252,7 +262,7 @@ class PPOExperiment(BaseExperiment):
         self.reward_terms, angle = self.reward_v2.compute(
             core, self.last_velocity, steer, collision=self.collision, off_road=self.done_off_road,
             idle=self.done_time_idle, falling=self.done_falling,
-            time_limit=self.done_time_episode)
+            time_limit=self.done_time_episode, is_idling=self.time_idle > 0)
         self.last_heading_deviation = 0 if angle is None else abs(angle)
 
         for name in ("collision", "done_off_road", "done_time_idle", "done_falling", "done_red_light",

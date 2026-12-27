@@ -56,7 +56,8 @@ class RewardV2:
     """Computes each part of the reward separately"""
 
     def __init__(self, rules=None, find_red_lights=False, turn_bonus=0.0, prefer_straight=False,
-                 own_lane_only=False, recovery_seconds=RECOVERY_STEPS * STEP_SECONDS):
+                 own_lane_only=False, recovery_seconds=RECOVERY_STEPS * STEP_SECONDS, change_lanes=False,
+                 crash_penalty=-END_PENALTY, idle_cost=0.0, driving_bonus=0.0):
         rules = rules or {}
         unknown = set(rules) - set(RULES)
         if unknown:
@@ -66,6 +67,10 @@ class RewardV2:
         self.turn_bonus = turn_bonus
         self.prefer_straight = prefer_straight  # see ppo_route.py
         self.own_lane_only = own_lane_only
+        self.change_lanes = change_lanes  # whether the route moves to the lane where the car is
+        self.crash_penalty = crash_penalty  # for a collision, leaving the road or falling
+        self.idle_cost = idle_cost  # at each step of standing still
+        self.driving_bonus = driving_bonus  # at each step of driving along the lane
         self.recovery_steps = round(recovery_seconds / STEP_SECONDS)
         self.stop_lines = None
 
@@ -111,6 +116,9 @@ class RewardV2:
         location = core.hero.get_location()
         self.route.update(location)
         self.missed_turn = False
+        if self.change_lanes and self.is_in_next_lane(core):
+            self.plan_route(core, location)
+            return
         if abs(self.route.side) <= OFF_ROUTE_LANES * self.route.get_width():
             return
         waypoint = core.map.get_waypoint(location, project_to_road=False, lane_type=carla.LaneType.Driving)
@@ -120,6 +128,16 @@ class RewardV2:
         if waypoint is not None and np.dot(heading, flat(waypoint.transform.get_forward_vector())) > 0.5:
             self.plan_route(core, location)
             self.missed_turn = True
+
+    def is_in_next_lane(self, core):
+        """Whether the car is in another lane of the same road, with the direction of the route"""
+        if abs(self.route.side) <= self.route.get_width() / 2 or self.route.is_in_junction():
+            return False
+        waypoint = core.map.get_waypoint(
+            core.hero.get_location(), project_to_road=False, lane_type=carla.LaneType.Driving)
+        return (waypoint is not None and not waypoint.is_junction
+                and waypoint.road_id in self.route.get_near_roads()
+                and np.dot(self.route.get_direction(), flat(waypoint.transform.get_forward_vector())) > 0.5)
 
     def is_off_road(self, core):
         """
@@ -286,11 +304,17 @@ class RewardV2:
 
     def get_end_reward(self, collision, off_road, idle, falling, time_limit):
         if self.rules["endings"]:
-            return END_PENALTY if collision or off_road or idle or falling or self.crossed_red else 0.0
+            if idle or self.crossed_red:
+                return END_PENALTY
+            return -self.crash_penalty if collision or off_road or falling else 0.0
         return float(100 * time_limit - 100 * (collision + self.crossed_red + off_road + idle) - 40 * falling)
 
-    def compute(self, core, speed, steer, collision, off_road, idle, falling, time_limit=False):
-        """Returns the parts of the reward and the angle to the lane (None inside a junction)"""
+    def compute(self, core, speed, steer, collision, off_road, idle, falling, time_limit=False,
+                is_idling=False):
+        """
+        Returns the parts of the reward and the angle to the lane (None inside a junction). 'idle' ends the
+        episode, 'is_idling' is every step of standing still
+        """
         hero = core.hero
         location = hero.get_location()
         heading = flat(hero.get_transform().get_forward_vector())
@@ -306,7 +330,8 @@ class RewardV2:
 
         terms = dict.fromkeys(
             ("distance", "speed", "heading", "wrong_way", "steering", "lane_centre", "outside",
-             "returning", "missed_turn", "turn_bonus", "speed_change", "end"), 0.0)
+             "returning", "missed_turn", "turn_bonus", "speed_change", "idling", "driving",
+             "end"), 0.0)
         if self.route is not None:
             terms["distance"] = self.route.progress
         elif self.last_location is not None:
@@ -359,5 +384,9 @@ class RewardV2:
                 if self.rules["lane"]:
                     terms["lane_centre"] = -min(1.0, sideways / (width / 2))
 
+        if is_idling:
+            terms["idling"] = -self.idle_cost
+        elif waypoint is not None and not is_outside and (angle is None or abs(angle) < math.pi / 2):
+            terms["driving"] = self.driving_bonus
         terms["end"] = self.get_end_reward(collision, off_road, idle, falling, time_limit)
         return terms, angle
