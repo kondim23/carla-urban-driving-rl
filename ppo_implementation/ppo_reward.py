@@ -10,6 +10,8 @@ switched off in 'reward_rules', to measure how much each one helps:
   lane       stay near the centre of the lane, and come back to it in time after leaving it
 
 Without any of them, the reward is the same as in the thesis.
+
+'turn_bonus' is a reward for each junction that the car passes in the direction of its route.
 """
 
 import math
@@ -50,13 +52,15 @@ LIGHTS = ("none", "Green", "Yellow", "Red")
 class RewardV2:
     """Computes each part of the reward separately"""
 
-    def __init__(self, rules=None, find_red_lights=False):
+    def __init__(self, rules=None, find_red_lights=False, turn_bonus=0.0, prefer_straight=False):
         rules = rules or {}
         unknown = set(rules) - set(RULES)
         if unknown:
             raise ValueError("Unknown reward rules: {}".format(sorted(unknown)))
         self.rules = {name: rules.get(name, True) for name in RULES}
         self.find_red_lights = find_red_lights  # whether to look for crossings of stop lines at red
+        self.turn_bonus = turn_bonus
+        self.prefer_straight = prefer_straight  # see ppo_route.py
         self.stop_lines = None
 
     def reset(self):
@@ -90,6 +94,9 @@ class RewardV2:
             outside = max(outside, abs(self.route.side) - OFF_ROUTE_LANES * self.route.get_width())
         return max(0.0, outside)
 
+    def plan_route(self, core, location):
+        self.route = Route(core.map, location, self.prefer_straight)
+
     def update_route(self, core):
         """Moves along the route. After a missed turn, it plans a new one from the lane of the car"""
         location = core.hero.get_location()
@@ -100,7 +107,7 @@ class RewardV2:
         waypoint = core.map.get_waypoint(location, project_to_road=False, lane_type=carla.LaneType.Driving)
         heading = flat(core.hero.get_transform().get_forward_vector())
         if waypoint is not None and np.dot(heading, flat(waypoint.transform.get_forward_vector())) > 0.5:
-            self.route = Route(core.map, location)
+            self.plan_route(core, location)
             self.missed_turn = True
 
     def is_off_road(self, core):
@@ -288,7 +295,7 @@ class RewardV2:
 
         terms = dict.fromkeys(
             ("distance", "speed", "heading", "wrong_way", "steering", "lane_centre", "outside",
-             "returning", "missed_turn", "speed_change", "end"), 0.0)
+             "returning", "missed_turn", "turn_bonus", "speed_change", "end"), 0.0)
         if self.route is not None:
             terms["distance"] = self.route.progress
         elif self.last_location is not None:
@@ -312,6 +319,8 @@ class RewardV2:
         angle = None
         terms["returning"] = self.returned
         terms["missed_turn"] = MISSED_TURN_PENALTY if self.missed_turn else 0.0
+        if self.turn_bonus and self.route.finish_turn():
+            terms["turn_bonus"] = self.turn_bonus
         is_outside = bool(self.outside)
         if is_outside:
             terms["outside"] = -0.5 - 0.1 * min(self.outside, MAX_OUTSIDE)

@@ -1,0 +1,9 @@
+# Local settings for the second stage of training in steps: follow the route. The rest is the same as in
+# ppo_config_local_v10.yaml. Start it from the network of that stage with --start-from
+base: "ppo_config_local_v10.yaml"
+
+env_config:
+  experiment:
+    others:
+      prefer_straight: False  # a random direction at each junction
+      turn_bonus: 50.0  # once for each junction, when the car is back in the lane of the route up to 10 m after it

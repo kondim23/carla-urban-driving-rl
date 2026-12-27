@@ -11,7 +11,7 @@ from rllib_integration.base_experiment import BaseExperiment
 from ppo_implementation.ppo_pictures import MAX_PACKED, pack_classes
 from ppo_implementation.ppo_reward import LIGHTS, RewardV2
 from ppo_implementation.ppo_reward_v3 import RewardV3
-from ppo_implementation.ppo_route import COMMANDS, Route
+from ppo_implementation.ppo_route import COMMANDS
 
 
 SPEED_SCALE = 40.0  # km/h that the network gets as 1
@@ -35,12 +35,15 @@ class PPOExperiment(BaseExperiment):
 
         reward = self.config["others"].get("reward", "thesis")
         self.red_light_ends = self.config["others"].get("red_light_ends", False)
+        turn_bonus = self.config["others"].get("turn_bonus", 0.0)
+        prefer_straight = self.config["others"].get("prefer_straight", False)
         self.reward_v2 = None  # the v2 or the v3 reward, which have the same functions
         if reward == "v2":
-            self.reward_v2 = RewardV2(self.config["others"].get("reward_rules"), self.red_light_ends)
+            self.reward_v2 = RewardV2(self.config["others"].get("reward_rules"), self.red_light_ends, turn_bonus, prefer_straight)
         elif reward == "v3":
             self.reward_v2 = RewardV3(
-                self.config["others"]["reward_weights"], self.config["others"].get("lane_penalty", "subtract"))
+                self.config["others"]["reward_weights"], self.config["others"].get("lane_penalty", "subtract"),
+                prefer_straight)
         elif reward != "thesis":
             raise ValueError("Unknown reward: {}".format(reward))
         # Every camera of the settings is part of the input, from the last to the first
@@ -54,6 +57,10 @@ class PPOExperiment(BaseExperiment):
             raise ValueError("The v3 reward needs a route")
         if self.red_light_ends and not self.use_route:
             raise ValueError("The ending at a red light needs a route")
+        if turn_bonus and not (self.use_route and reward == "v2"):
+            raise ValueError("The turn bonus needs a route and the v2 reward")
+        if prefer_straight and not self.use_route:
+            raise ValueError("'prefer_straight' needs a route")
         self.print_route = self.config["others"].get("print_route", True)
         self.use_light = self.config["others"].get("light_input", False)
         if self.use_light and not self.use_route:
@@ -67,7 +74,7 @@ class PPOExperiment(BaseExperiment):
             return
         if self.reward_v2.route is None:
             # From the lane of the start point, also when the car starts next to it
-            self.reward_v2.route = Route(core.map, core.start_location)
+            self.reward_v2.plan_route(core, core.start_location)
             self.reward_v2.route.update(core.hero.get_location())
             self.reward_v2.route.progress = 0.0
         else:

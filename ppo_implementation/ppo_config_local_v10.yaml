@@ -1,0 +1,17 @@
+# Local settings for the first stage of training in steps: keep the lane, without other vehicles. The rest is the
+# same as in ppo_config_local_v8.yaml. Start it from a trained network with --start-from
+base: "ppo_config_local_v8.yaml"
+
+start_from:
+  extra_log_std: 0.35  # makes the actions more random at the start: 1.4 times the standard deviation
+
+env_config:
+  experiment:
+    hero:
+      random_start:
+        grow_episodes: 1  # difficult starts have their full size from the first episode
+    background_activity:
+      n_vehicles: 0
+      green_lights: True  # all traffic lights stay green
+    others:
+      prefer_straight: True  # the route goes straight on where the road allows it, otherwise a random direction

@@ -25,6 +25,7 @@ BASE_EXPERIMENT_CONFIG = {
     "background_activity": {
         "n_vehicles": 0,
         "n_walkers": 0,
+        "green_lights": False,  # all traffic lights stay green
         "tm_hybrid_mode": True,
         "seed": None
     },

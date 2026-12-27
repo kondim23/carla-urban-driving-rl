@@ -226,12 +226,21 @@ class CarlaCore:
         if seed is not None:
             self.traffic_manager.set_random_device_seed(seed)
 
+        if experiment_config["background_activity"]["green_lights"]:
+            self.set_green_lights()
+
         # Spawn the background activity
         self.spawn_npcs(
             experiment_config["background_activity"]["n_vehicles"],
             experiment_config["background_activity"]["n_walkers"],
         )
 
+
+    def set_green_lights(self):
+        """All traffic lights turn green and stay green"""
+        for light in self.world.get_actors().filter("traffic.traffic_light*"):
+            light.set_state(carla.TrafficLightState.Green)
+            light.freeze(True)
 
     @staticmethod
     def shift_start(transform, settings, size=1.0):

@@ -70,6 +70,7 @@ The reward is calculated at every simulator step of 0.05 seconds. A decision get
 | Outside the lanes, or far from the route | -0.5, and -0.1 more for each metre |
 | Returning to the lanes | About +1 for each metre closer, and -1 for each metre further away |
 | Missed turn | -10 once, then the car gets a new route |
+| Optional `turn_bonus`: an intersection passed in the direction of the route | +50 once in v11, when the car is back in its lane at most 10 m after the intersection |
 | Collision, not returning to the lanes, standing still too long or falling off the map | -100, and the episode ends |
 
 The target speed is 20 km/h. In front of a red or yellow light, or behind a vehicle on the path of the car, up to 20 m ahead, it falls to the speed from which the car can still stop 2 m before it.
@@ -157,6 +158,8 @@ The settings files are in `ppo_implementation/`:
 | `ppo_config_local_v7.yaml` | Optional: crossing a stop line at red ends the episode with the cost of a collision. It uses the v2 reward, has a fixed seed and builds on v3 |
 | `ppo_config_local_v8.yaml` | The recommended settings: the v2 reward, with the direction, the traffic light and the speed multiplied by 10, and a learning rate of 0.0003. It has a fixed seed and builds on v3 |
 | `ppo_config_local_v9.yaml` | Optional: one last layer for each direction in the network that chooses the action. It builds on v8 |
+| `ppo_config_local_v10.yaml` | Optional, first stage of training in steps: keep the lane, without other vehicles, with green traffic lights and a route that goes straight on where possible. It builds on v8 and starts from a trained network |
+| `ppo_config_local_v11.yaml` | Optional, second stage: follow the route, with a random direction at each intersection and a bonus for each one that is passed in the right direction. It builds on v10 and starts from the network of the first stage |
 | `ppo_config_local_v2.yaml` | The v2 reward, the route and the added inputs, with one decision every 0.05 seconds. It builds on `ppo_config_local.yaml` |
 | `ppo_config_local.yaml` | Values for one computer with a small GPU: one simulator, one town (Town05), 30 other vehicles and a learning rate of 0.00005 |
 | `ppo_config.yaml` | The settings of the thesis, with five towns and 100 vehicles. This larger setup has not been tested yet with the current versions, and Town07 needs the additional maps of CARLA |
@@ -187,7 +190,7 @@ Tested on Windows 10 with 16 GB of RAM and a GTX 1060 with 6 GB. Windows uses fr
    python ppo_train.py ppo_implementation/ppo_config_local_v8.yaml -d ray_results -n smoke_test --stop-iters 2 --tboff
    ```
    Ctrl+C stops a training at any time. There is a save after every round, and the same command with `--restore` continues from the newest one. `--stop-iters` counts all rounds, also the earlier ones, so use a higher number to continue, for example 4.
-   `--start-from <path-to-checkpoint>` starts a new training with the networks of an earlier one. `extra_log_std` in the settings makes the actions more random again at its start.
+   `--start-from <path-to-checkpoint>` starts a new training with the networks of an earlier one, for example for `ppo_config_local_v10.yaml`. `extra_log_std` in the settings makes the actions more random again at its start.
 6. Drive for 60 seconds with a checkpoint of the training:
    ```powershell
    python ppo_inference_ray.py ppo_implementation/ppo_config_local_v8.yaml <path-to-checkpoint> --seconds 60

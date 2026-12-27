@@ -21,7 +21,7 @@ import carla
 
 from ppo_implementation.ppo_reward import (
     JUNCTION_TOLERANCE, MAX_OUTSIDE, MAX_SPEED, OFF_ROUTE_LANES, RECOVERY_STEPS, RewardV2, target_speed)
-from ppo_implementation.ppo_route import Route, flat
+from ppo_implementation.ppo_route import flat
 
 LANE_PENALTIES = ("subtract", "multiply")
 WEIGHTS = (
@@ -46,8 +46,8 @@ WAITING_DISTANCE = 10.0  # m. Closer to a red light or a vehicle, standing still
 class RewardV3(RewardV2):
     """The light and vehicle detection and the time to come back are the same as in v2"""
 
-    def __init__(self, weights, lane_penalty="subtract"):
-        super().__init__(find_red_lights=True)
+    def __init__(self, weights, lane_penalty="subtract", prefer_straight=False):
+        super().__init__(find_red_lights=True, prefer_straight=prefer_straight)
         if set(weights) != set(WEIGHTS):
             raise ValueError("Missing or unknown reward weights: {}".format(sorted(set(weights) ^ set(WEIGHTS))))
         if lane_penalty not in LANE_PENALTIES:
@@ -104,7 +104,7 @@ class RewardV3(RewardV2):
             return
         heading = flat(core.hero.get_transform().get_forward_vector())
         if np.dot(heading, flat(waypoint.transform.get_forward_vector())) > 0.5:
-            self.route = Route(core.map, location)
+            self.plan_route(core, location)
             self.missed_turn = True
 
     def find_obstacles(self, core):

@@ -14,6 +14,7 @@ LENGTH_AHEAD = 60  # m of route that are always planned in front of the car
 COMMAND_DISTANCE = 20  # m before a junction where the network gets the direction
 TURN_ANGLE = 30  # degrees
 NEAR = 30  # m of route before and after the car
+TURN_DISTANCE = 10  # m after a junction where the car has to be back in the lane of the route
 
 
 def flat(vector):
@@ -52,9 +53,13 @@ def get_command(yaw_before, yaw_after):
 
 
 class Route:
-    """Points of about 1 m, planned while the car drives"""
+    """
+    Points of about 1 m, planned while the car drives. The direction at each junction is random, or with
+    'prefer_straight' straight on where the road allows it.
+    """
 
-    def __init__(self, map_, location):
+    def __init__(self, map_, location, prefer_straight=False):
+        self.prefer_straight = prefer_straight
         self.last = map_.get_waypoint(location, lane_type=carla.LaneType.Driving)
         self.points = [flat(self.last.transform.location)]
         self.directions = [self.unit(self.last)]
@@ -63,6 +68,8 @@ class Route:
         self.junctions = [self.last.is_junction]
         self.roads = [self.last.road_id]
         self.turns = []  # planned junctions: index of the first and the last point, and the direction
+        self.current_turn = None  # the junction that the car has entered and not finished yet
+        self.last_turn_end = -1  # last point of the junction before it
         self.is_complete = False  # True when the road ends
         self.index = 0  # last point that the car passed
         self.rest = 0.0  # m from that point
@@ -99,15 +106,11 @@ class Route:
                 self.add(following)
                 continue
 
-            # Plan the whole junction at once, because its direction is only known at its end
-            before, junction = self.last, [following]
-            while junction[-1].is_junction and len(junction) < 200:
-                options = junction[-1].next(1.0)
-                if not options:
-                    self.is_complete = True
-                    break
-                junction.append(options[0])
-            command = get_command(before.transform.rotation.yaw, junction[-1].transform.rotation.yaw)
+            if self.prefer_straight:
+                straight = [option for option in options
+                            if option.is_junction and self.plan_junction(option)[1] == "straight"]
+                following = random.choice(straight) if straight else following
+            junction, command, self.is_complete = self.plan_junction(following)
 
             for i in range(max(0, len(self.commands) - COMMAND_DISTANCE), len(self.commands)):
                 if self.commands[i] == "follow":
@@ -117,6 +120,21 @@ class Route:
                 self.add(waypoint, command)
             self.turns.append((first, len(self.points) - 1, command))
             self.add(junction[-1])
+
+    def plan_junction(self, first):
+        """
+        The points of a whole junction and the first one after it, because its direction is only known at
+        its end. Also returns the direction, and whether the road ends there
+        """
+        junction, is_end = [first], False
+        while junction[-1].is_junction and len(junction) < 200:
+            options = junction[-1].next(1.0)
+            if not options:
+                is_end = True
+                break
+            junction.append(options[0])
+        command = get_command(self.last.transform.rotation.yaw, junction[-1].transform.rotation.yaw)
+        return junction, command, is_end
 
     def update(self, location):
         """Moves along the route with the car. Only looks near the last position"""
@@ -157,6 +175,24 @@ class Route:
             if self.index <= last:
                 return first, command, max(0, first - self.index)  # the points are 1 m apart
         return None
+
+    def finish_turn(self):
+        """
+        Call it once per step, after 'update'. Returns the direction of a junction, once, when the car is
+        back in the lane of the route at most TURN_DISTANCE after it. Otherwise None
+        """
+        done = None
+        if self.current_turn is not None:
+            _, last, command = self.current_turn
+            if self.index > last and abs(self.side) <= self.get_width() / 2:
+                done = command
+            if done or self.index > last + TURN_DISTANCE:
+                self.current_turn, self.last_turn_end = None, last
+        if self.current_turn is None:
+            for turn in self.turns:
+                if turn[0] <= self.index <= turn[1] and turn[1] > self.last_turn_end:
+                    self.current_turn = turn
+        return done
 
     def get_command_vector(self):
         """The current direction as numbers: one value for each of COMMANDS"""
