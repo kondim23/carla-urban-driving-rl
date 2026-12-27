@@ -23,6 +23,7 @@ from ppo_implementation.ppo_experiment import PPOExperiment
 from ppo_implementation.ppo_local_run import get_kl_factor, start_from
 from ppo_implementation.ppo_model import PPOModel
 from ppo_implementation.ppo_route import Route
+from rllib_integration.carla_core import CarlaCore
 from tests.driving import (
     STEP, Junction, JunctionPoint, always, drive, load, move, on_road, there_and_back, through_junction)
 from tests.test_route import FakeMap
@@ -189,6 +190,37 @@ def run(model):
     observation = {"image": torch.arange(4 * 3 * 36 * 36).reshape(1, 4, 3, 36, 36) % 28, "command": torch.eye(4)[:1]}
     with torch.no_grad():
         return model.run(model.policy_net, observation)[0], model.run(model.value_net, observation)[0]
+
+
+class TestRightLaneStarts(unittest.TestCase):
+    def test_finds_the_lanes_with_another_one_to_their_left(self):
+        def lane(lane_id, left=None, lane_type=carla.LaneType.Driving):
+            return SimpleNamespace(lane_id=lane_id, lane_type=lane_type, get_left_lane=lambda: left)
+
+        cases = [(lane(-2, lane(-1)), False), (lane(-1, lane(1)), True), (lane(-1), True),
+                 (lane(2, lane(1)), False), (lane(-2, lane(-1, lane_type=carla.LaneType.Shoulder)), True)]
+        for waypoint, expected in cases:
+            core = SimpleNamespace(map=SimpleNamespace(get_waypoint=lambda location: waypoint))
+            self.assertEqual(CarlaCore.has_no_left_lane(core, SimpleNamespace(location=None)), expected)
+
+
+class TestEqualLaneTime(unittest.TestCase):
+    def test_starts_in_the_kind_with_less_time(self):
+        core = SimpleNamespace(lane_ticks={True: 100.0, False: 50.0})
+        self.assertIs(CarlaCore.choose_lane_kind(core), False)
+        self.assertEqual(core.lane_ticks, {True: 98.0, False: 49.0})
+        core.lane_ticks[False] += 60
+        self.assertIs(CarlaCore.choose_lane_kind(core), True)
+
+    def test_the_time_gets_equal_when_one_kind_ends_early(self):
+        core = SimpleNamespace(lane_ticks={True: 0.0, False: 0.0})
+        time = {True: 0, False: 0}
+        for _ in range(500):
+            kind = CarlaCore.choose_lane_kind(core)
+            ticks = 100 if kind else 1000
+            core.lane_ticks[kind] += ticks
+            time[kind] += ticks
+        self.assertAlmostEqual(time[True] / sum(time.values()), 0.5, delta=0.03)
 
 
 class TestStartFrom(unittest.TestCase):

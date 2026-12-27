@@ -164,6 +164,8 @@ The settings files are in `ppo_implementation/`:
 | `ppo_config_local_v11.yaml` | Optional, second stage: follow the route, with a random direction at each intersection and a bonus for each one that is passed in the right direction. It builds on v10 and starts from the network of the first stage |
 | `ppo_config_local_v12.yaml` | Optional: the first stage with only the lane of the route as inside, 3 seconds to come back to it, and difficult starts of up to 1.5 m to the side. It builds on v10 |
 | `ppo_config_local_v13.yaml` | Optional: the second stage with the same lane rule. It builds on v12 |
+| `ppo_config_local_v14.yaml` | Optional: the first stage with the lane rule of v12 and at least 80% of the starts in a lane with another one to its left |
+| `ppo_config_local_v15.yaml` | Optional: the first stage with the lane rule of v12 and the same driving time after starts in lanes with and without another one to their left |
 | `ppo_config_local_v2.yaml` | The v2 reward, the route and the added inputs, with one decision every 0.05 seconds. It builds on `ppo_config_local.yaml` |
 | `ppo_config_local.yaml` | Values for one computer with a small GPU: one simulator, one town (Town05), 30 other vehicles and a learning rate of 0.00005 |
 | `ppo_config.yaml` | The settings of the thesis, with five towns and 100 vehicles. This larger setup has not been tested yet with the current versions, and Town07 needs the additional maps of CARLA |

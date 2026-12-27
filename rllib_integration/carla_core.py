@@ -80,6 +80,8 @@ class CarlaCore:
         self.spectator = None
         self.npc_vehicles = []
         self.num_starts = 0
+        self.lane_ticks = {True: 0.0, False: 0.0}  # driven after starts without and with a lane to the left
+        self.no_left_lane = None  # the kind of the present start
         self.dynamic_weather = False
         self.elapsed_time = 0.0
         self.speed_factor = 1.0
@@ -270,6 +272,23 @@ class CarlaCore:
                 return False
         return True
 
+    def has_no_left_lane(self, transform):
+        """Whether there is no other lane with the same direction to the left of this point"""
+        lane = self.map.get_waypoint(transform.location)
+        left = lane.get_left_lane()
+        return left is None or left.lane_type != carla.LaneType.Driving or left.lane_id * lane.lane_id < 0
+
+    def choose_lane_kind(self):
+        """
+        The kind of lane with less driving time so far: True without a lane to its left, False with one.
+        Drives count less as they get older, by 2% for each new start.
+        """
+        self.lane_ticks = {kind: 0.98 * ticks for kind, ticks in self.lane_ticks.items()}
+        total = sum(self.lane_ticks.values())
+        if total:
+            print("Time after starts with a lane to the left: {:.0f}%".format(100 * self.lane_ticks[False] / total))
+        return min(random.sample([True, False], 2), key=self.lane_ticks.get)
+
     def spawn_hero(self, start, settings):
         """
         Spawns the car at the start point. With 'random_start', a part of the starts is next to the lane
@@ -336,10 +355,17 @@ class CarlaCore:
             self.hero = None
 
         random.shuffle(spawn_points)
+        random_start = hero_config.get("random_start") or {}
+        if random.random() < random_start.get("right_lane_starts", 0.0):
+            spawn_points.sort(key=self.has_no_left_lane)  # False comes first. The rest stays shuffled
+        if random_start.get("equal_lane_time", False):
+            kind = self.choose_lane_kind()
+            spawn_points.sort(key=lambda transform: self.has_no_left_lane(transform) != kind)
         for i in range(0,len(spawn_points)):
             next_spawn_point = spawn_points[i % len(spawn_points)]
             self.hero = self.spawn_hero(next_spawn_point, hero_config.get("random_start"))
             if self.hero is not None:
+                self.no_left_lane = self.has_no_left_lane(next_spawn_point)
                 print("Hero spawned!")
                 break
             else:
@@ -454,6 +480,8 @@ class CarlaCore:
 
         # Tick once the simulation
         frame = self.world.tick()
+        if self.no_left_lane is not None:
+            self.lane_ticks[self.no_left_lane] += 1
 
         # Move the spectator
         if self.config["enable_rendering"] and self.config["show_display"]:
