@@ -1,0 +1,9 @@
+# Local settings for a training from new weights: drive, do not stand still and stay on the road. The reward is the
+# same in every lane with the direction of the car and on every way through a junction, also if the route has another
+# direction. The rest is the same as in ppo_config_local_v17.yaml. No --start-from
+base: "ppo_config_local_v17.yaml"
+
+env_config:
+  experiment:
+    others:
+      all_ways: True  # the reward does not depend on the route, which is only an input

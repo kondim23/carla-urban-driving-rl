@@ -42,12 +42,15 @@ class PPOExperiment(BaseExperiment):
         prefer_straight = self.config["others"].get("prefer_straight", False)
         own_lane_only = self.config["others"].get("own_lane_only", False)
         options = {name: self.config["others"][name]
-                   for name in ("change_lanes", "crash_penalty", "idle_cost", "driving_bonus")
+                   for name in ("change_lanes", "crash_penalty", "idle_cost", "driving_bonus",
+                                "lane_centre_cost", "all_ways")
                    if name in self.config["others"]}
         if options and reward != "v2":
             raise ValueError("Only the v2 reward has these settings: {}".format(sorted(options)))
         if options.get("change_lanes") and not own_lane_only:
             raise ValueError("'change_lanes' needs 'own_lane_only'")
+        if options.get("all_ways") and not self.config["others"].get("route", False):
+            raise ValueError("'all_ways' needs a route")
         self.reward_v2 = None  # the v2 or the v3 reward, which have the same functions
         if reward == "v2":
             self.reward_v2 = RewardV2(

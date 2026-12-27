@@ -1,0 +1,136 @@
+#!/usr/bin/env python
+
+"""
+The part of the road where the car may drive: every lane with its direction, and every way through each
+junction. It does not depend on the route.
+
+It starts at the lane of the start point and grows with the car, along the lanes and to the lanes next to them.
+Because it only grows in the direction of the lanes, oncoming lanes are never part of it.
+"""
+
+import math
+
+import numpy as np
+
+import carla
+
+from ppo_implementation.ppo_route import flat
+
+LENGTH_AHEAD = 30.0  # m around the car where the area is known
+LONGEST_WAY = 40  # points of about 1 m in front of the car, so that no way leads around a block
+LENGTH_KEPT = 45.0  # m around the car. Points further away are forgotten
+EDGE = 2.5  # m, more than the distance between two points
+HALF_POINT = 1.05  # m, half the length of the road that belongs to one point
+JUNCTION_TOLERANCE = 1.5  # m. The lanes inside a junction do not cover its whole surface
+JUNCTION_LANES = 1.5  # lane widths from a way through the junction, for the space between two ways
+DRIVABLE = carla.LaneType.Driving | carla.LaneType.Parking
+
+
+class GreenArea:
+    def __init__(self, map_, location):
+        self.map = map_
+        self.points = {}  # by lane and metre: position, direction, half width, is in a junction, number on its way
+        self.waypoints = {}
+        self.ends = []  # points where the area can still grow: key and waypoint
+        self.arrays = None
+        self.number = 0  # of the point next to the car
+        self.last = None
+        self.outside = 0.0  # m
+        self.progress = 0.0  # m along the lanes since the last update
+        self.direction = None  # of the lane, or of the way through the junction that fits the heading best
+        start = map_.get_waypoint(location, lane_type=carla.LaneType.Driving)
+        self.add(start, 0)
+        while start.is_junction and start.previous(1.0):  # from the road before it, to know every way
+            start = start.previous(1.0)[0]
+        self.add(start, 0, self.get_key(start))
+        self.grow(flat(location))
+
+    @staticmethod
+    def get_key(waypoint):
+        return waypoint.road_id, waypoint.section_id, waypoint.lane_id, math.floor(waypoint.s)
+
+    def add(self, waypoint, number, parent=None):
+        """Adds a point and the lanes next to it with the same direction"""
+        found = [waypoint]
+        if not waypoint.is_junction:
+            for side in ("get_left_lane", "get_right_lane"):
+                lane = getattr(waypoint, side)()
+                while (lane is not None and lane.lane_type == carla.LaneType.Driving
+                       and lane.lane_id * waypoint.lane_id > 0):
+                    found.append(lane)
+                    lane = getattr(lane, side)()
+        for lane in found:
+            key = self.get_key(lane)
+            if key in self.points and key != parent:
+                continue
+            forward = flat(lane.transform.get_forward_vector())
+            forward = forward / np.linalg.norm(forward)
+            self.points[key] = (*flat(lane.transform.location), *forward, lane.lane_width / 2, lane.is_junction, number)
+            self.waypoints[key] = lane
+            self.ends.append((key, lane, number))
+            self.arrays = None
+
+    def grow(self, position):
+        waiting, self.ends = self.ends, []
+        while waiting:
+            key, waypoint, number = waiting.pop()
+            distance = np.linalg.norm(flat(waypoint.transform.location) - position)
+            if distance > LENGTH_AHEAD or number > self.number + LONGEST_WAY:
+                self.ends.append((key, waypoint, number))
+                continue
+            kept, self.ends = self.ends, []
+            for following in waypoint.next(1.0):
+                self.add(following, number + 1, key)
+            waiting += self.ends
+            self.ends = kept
+
+    def forget(self, position):
+        """Removes the points far away. The area can grow again from the last ones that stay"""
+        distances = {key: math.hypot(point[0] - position[0], point[1] - position[1])
+                     for key, point in self.points.items()}
+        if max(distances.values()) < LENGTH_KEPT:
+            return
+        self.points = {key: point for key, point in self.points.items() if distances[key] < LENGTH_KEPT}
+        self.waypoints = {key: self.waypoints[key] for key in self.points}
+        ends = {end[0]: end for end in self.ends if end[0] in self.points}
+        for key, point in self.points.items():
+            if distances[key] > LENGTH_KEPT - EDGE and key not in ends:
+                ends[key] = (key, self.waypoints[key], point[-1])
+        self.ends = list(ends.values())
+
+    def update(self, location, heading):
+        """Call it once per step. 'heading' has the length 1"""
+        position = flat(location)
+        self.grow(position)
+        if self.arrays is None:
+            self.forget(position)
+            self.arrays = np.array(list(self.points.values()), dtype=float)
+        places, directions = self.arrays[:, :2], self.arrays[:, 2:4]
+        half_width, is_junction, numbers = self.arrays[:, 4], self.arrays[:, 5] > 0, self.arrays[:, 6]
+
+        offset = position - places
+        distance = np.linalg.norm(offset, axis=1)
+        along = np.abs((offset * directions).sum(1))
+        side = np.abs(directions[:, 0] * offset[:, 1] - directions[:, 1] * offset[:, 0])
+        beside = np.hypot(np.maximum(0, along - HALF_POINT), np.maximum(0, side - half_width))
+        self.outside = float(beside.min())
+        if is_junction.any() and self.outside > 0:
+            self.outside = min(self.outside, self.get_outside_junction(
+                location, position, (distance - 2 * JUNCTION_LANES * half_width)[is_junction].min()))
+
+        fitting = np.flatnonzero((along <= HALF_POINT) & (side <= half_width + JUNCTION_TOLERANCE * is_junction))
+        if len(fitting) == 0:
+            fitting = np.array([distance.argmin()])
+        best = fitting[(directions[fitting] @ heading).argmax()]
+        self.direction = directions[best]
+        self.number = int(numbers[distance.argmin()])
+        self.progress = 0.0 if self.last is None else float((position - self.last) @ self.direction)
+        self.last = position
+
+    def get_outside_junction(self, location, position, too_far):
+        """Inside a junction, the space between the ways also belongs to the area"""
+        waypoint = self.map.get_waypoint(location, lane_type=DRIVABLE)
+        if waypoint is None or not waypoint.is_junction:
+            return math.inf
+        distance = float(np.linalg.norm(position - flat(waypoint.transform.location)))
+        return max(0.0, distance - waypoint.lane_width / 2 - JUNCTION_TOLERANCE, too_far)

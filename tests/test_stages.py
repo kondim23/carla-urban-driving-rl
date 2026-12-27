@@ -21,12 +21,14 @@ from gymnasium.spaces import Box, Dict
 import numpy as np
 
 from ppo_implementation.ppo_experiment import PPOExperiment
+from ppo_implementation.ppo_green_area import GreenArea
 from ppo_implementation.ppo_local_run import get_kl_factor, start_from
 from ppo_implementation.ppo_model import PPOModel
 from ppo_implementation.ppo_route import Route
 from rllib_integration.carla_core import CarlaCore
 from tests.driving import (
-    STEP, Junction, JunctionPoint, always, drive, get_total, load, move, on_road, there_and_back, through_junction)
+    STEP, Crossing, CrossingPoint, Junction, JunctionPoint, TCrossing, always, drive, get_total, load, move, on_road,
+    there_and_back, through_crossing, through_junction)
 from tests.test_route import FakeMap
 
 JUNCTION_END = JunctionPoint.end  # m
@@ -35,6 +37,8 @@ V8, LANE_STAGE, ROUTE_STAGE, OWN_LANE, OWN_LANE_ROUTE = (
 
 
 DRIVING = load("ppo_config_local_v16.yaml")
+ANY_PLACE = load("ppo_config_local_v17.yaml")
+ALL_WAYS = load("ppo_config_local_v18.yaml")
 
 
 class TestSettings(unittest.TestCase):
@@ -229,12 +233,13 @@ class TestEqualLaneTime(unittest.TestCase):
 
 class TestDrivingStage(unittest.TestCase):
     """Any lane of the direction is right, standing still is the worst and a crash costs less"""
+    settings = DRIVING
 
     def value(self, place, **options):
-        return get_total(drive(place, settings=DRIVING, **options)[0])
+        return get_total(drive(place, settings=self.settings, **options)[0])
 
     def test_settings(self):
-        experiment = PPOExperiment(DRIVING["env_config"]["experiment"])
+        experiment = PPOExperiment(self.settings["env_config"]["experiment"])
         reward, random_start = experiment.reward_v2, experiment.config["hero"]["random_start"]
         self.assertEqual((reward.change_lanes, reward.recovery_steps, reward.crash_penalty), (True, 200, 30.0))
         self.assertTrue(random_start["equal_lane_time"])
@@ -252,7 +257,7 @@ class TestDrivingStage(unittest.TestCase):
             PPOExperiment(settings)
 
     def test_next_lane_is_right(self):
-        steps, experiment, _ = drive(on_road(move(0.0, 3.5, 1.0, 3.0)), settings=DRIVING, seconds=20.0)
+        steps, experiment, _ = drive(on_road(move(0.0, 3.5, 1.0, 3.0)), settings=self.settings, seconds=20.0)
         self.assertFalse(experiment.done_off_road)
         self.assertEqual(sum(t["missed_turn"] + t["outside"] for t in steps), 0)
         self.assertAlmostEqual(steps[-1]["lane_centre"], 0, places=3)
@@ -261,27 +266,27 @@ class TestDrivingStage(unittest.TestCase):
 
     def test_oncoming_lane_and_pavement_are_outside(self):
         for side in (-3.5, 7.0):
-            steps, experiment, _ = drive(on_road(move(0.0, side, 1.0, 3.0)), settings=DRIVING, seconds=20.0)
+            steps, experiment, _ = drive(on_road(move(0.0, side, 1.0, 3.0)), settings=self.settings, seconds=20.0)
             self.assertTrue(experiment.done_off_road)
             self.assertEqual(steps[-1]["end"], -30)
             self.assertEqual((steps[-1]["driving"], steps[-1]["speed"]), (0, 0))
 
     def test_crawling_is_standing_still(self):
         for speed in (0.0, 2.9):
-            steps, experiment, _ = drive(on_road(speed=always(speed)), settings=DRIVING)
+            steps, experiment, _ = drive(on_road(speed=always(speed)), settings=self.settings)
             self.assertTrue(experiment.done_time_idle)
             self.assertEqual(steps[-1]["end"], -100)
             self.assertAlmostEqual(len(steps) * STEP, 4.0, delta=0.15)
             self.assertEqual((steps[30]["idling"], steps[60]["idling"]), (0, -1))
-        self.assertFalse(drive(on_road(speed=always(3.1)), settings=DRIVING)[1].done_time_idle)
+        self.assertFalse(drive(on_road(speed=always(3.1)), settings=self.settings)[1].done_time_idle)
 
     def test_bad_driving_pays(self):
         """At each step, also slowly, next to the lane line and turned to the side"""
         for speed in (3.5, 6.0, 10.0, 20.0, 30.0):
             for side in (0.0, 0.9, 1.5):
-                for steps in (drive(on_road(always(side), always(speed)), settings=DRIVING, seconds=10.0)[0],
+                for steps in (drive(on_road(always(side), always(speed)), settings=self.settings, seconds=10.0)[0],
                               drive(on_road(there_and_back(side, change=36 / speed), always(speed)),
-                                    settings=DRIVING, seconds=30.0)[0]):
+                                    settings=self.settings, seconds=30.0)[0]):
                     self.assertGreater(min(sum(terms.values()) for terms in steps), 0.1, (speed, side))
 
     def test_standing_is_worse_than_a_crash(self):
@@ -294,10 +299,117 @@ class TestDrivingStage(unittest.TestCase):
                                 self.value(on_road(speed=always(speed))))
         self.assertGreater(drive_on, 0)
         # while the car stands, waiting for the end is worse than a crash at any later moment
-        steps = drive(on_road(speed=always(0.0)), settings=DRIVING)[0]
+        steps = drive(on_road(speed=always(0.0)), settings=self.settings)[0]
         for moment in range(40, len(steps) - 1):
             crash = [dict(steps[moment], idling=0.0, end=-30.0)]
             self.assertLess(get_total(steps[moment:]), get_total(crash))
+
+
+class TestAnyPlaceOnTheRoad(TestDrivingStage):
+    """The checks of the driving stage also hold without the cost for the distance from the lane centre"""
+    settings = ANY_PLACE
+
+    def test_next_lane_is_right(self):
+        steps, experiment, _ = drive(on_road(move(0.0, 3.5, 1.0, 3.0)), settings=ANY_PLACE, seconds=20.0)
+        self.assertFalse(experiment.done_off_road)
+        self.assertEqual(sum(t["missed_turn"] + t["outside"] + t["lane_centre"] for t in steps), 0)
+
+    def test_every_place_pays_the_same(self):
+        """In the left lane, in the right lane, on the line between them and next to it"""
+        for speed in (5.0, 20.0, 30.0):
+            expected = None
+            for side in (0.0, 3.5, 1.75, 1.7, 1.8, -1.0, 4.5):
+                steps, experiment, _ = drive(
+                    on_road(always(side), always(speed)), settings=ANY_PLACE, seconds=50.0, start_y=side)
+                rewards = [sum(terms.values()) for terms in steps]
+                expected = expected or rewards
+                self.assertFalse(experiment.is_failure())
+                self.assertEqual(len(rewards), len(expected))
+                np.testing.assert_allclose(rewards, expected, atol=1e-6, err_msg=str((speed, side)))
+
+    def test_changing_lanes_costs_nothing(self):
+        """Only the angle to the road, which is the same to the left and to the right"""
+        to_right = drive(on_road(move(0.0, 3.5, 1.0, 5.0)), settings=ANY_PLACE, seconds=10.0)[0]
+        to_left = drive(on_road(move(3.5, 0.0, 1.0, 5.0)), settings=ANY_PLACE, seconds=10.0, start_y=3.5)[0]
+        self.assertAlmostEqual(get_total(to_right), get_total(to_left), places=6)
+        for steps in (to_right, to_left):
+            for terms in steps[1:]:  # the first step plans the route
+                self.assertGreater(terms["distance"], 0.25)
+                self.assertGreater(sum(terms.values()), 2.1)
+
+    def test_weaving_over_the_line(self):
+        steps = drive(
+            on_road(lambda time: 1.75 + 0.3 * math.sin(3 * time)), settings=ANY_PLACE, seconds=30.0, start_y=1.75)[0]
+        self.assertEqual(sum(t["missed_turn"] + t["outside"] + t["lane_centre"] for t in steps), 0)
+        self.assertGreater(min(t["distance"] for t in steps[1:]), 0.25)
+
+
+class TestAllWays(TestAnyPlaceOnTheRoad):
+    """The checks of the driving stage also hold when the reward does not depend on the route"""
+    settings = ALL_WAYS
+
+    def cross(self, turn, road=Crossing, way=0, seconds=16.0, **options):
+        return drive(through_crossing(turn, **options), road=road, settings=ALL_WAYS, seconds=seconds, way=way)
+
+    def test_settings(self):
+        super().test_settings()
+        self.assertTrue(PPOExperiment(ALL_WAYS["env_config"]["experiment"]).reward_v2.all_ways)
+        settings = copy.deepcopy(ALL_WAYS["env_config"]["experiment"])
+        settings["others"]["route"] = False
+        with self.assertRaises(ValueError):
+            PPOExperiment(settings)
+
+    def test_every_way_pays_the_same(self):
+        """At each step, before, in and after the junction, also when the route has another direction"""
+        for road, turns in ((Crossing, ("left", "straight", "right")), (TCrossing, ("left", "right"))):
+            for turn in turns:
+                missed = 0
+                for way in range(len(turns)):
+                    for speed in (8.0, 20.0, 30.0):
+                        steps, experiment, _ = self.cross(
+                            turn, road, way, speed=speed, seconds=min(40.0, 340 / speed))
+                        self.assertFalse(experiment.is_failure())
+                        missed += "straight" != turn and any(t["missed_turn"] for t in steps)
+                        expected = 2 - abs(speed - 20) / 20 + speed / 3.6 * STEP
+                        self.assertEqual(steps[0]["distance"], 0)
+                        for terms in steps[1:]:
+                            self.assertAlmostEqual(sum(terms.values()), expected, delta=0.03, msg=(turn, way, speed))
+                self.assertEqual(missed, 0)
+
+    def test_beside_the_way(self):
+        """The whole width of the lane and the space between two ways also belong to the area"""
+        for turn in ("left", "straight", "right"):
+            for side in (-1.2, 1.2):
+                steps, experiment, _ = self.cross(turn, side=always(side))
+                self.assertFalse(experiment.is_failure())
+                self.assertEqual(sum(t["outside"] for t in steps), 0, (turn, side))
+                self.assertGreater(min(sum(t.values()) for t in steps[1:]), 2.0)
+
+    def test_start_in_a_junction(self):
+        """Also at its first and last metre: the area begins under the car and has every way"""
+        for turn, meters in (("left", 50.2), ("left", 60.0), ("left", 68.8), ("straight", 55.0), ("right", 59.4)):
+            transform = CrossingPoint(meters, turn).transform
+            area = GreenArea(Crossing(), transform.location)
+            heading = transform.get_forward_vector()
+            area.update(transform.location, np.array([heading.x, heading.y]))
+            self.assertEqual(area.outside, 0)
+            for way in ("left", "straight", "right"):
+                self.assertIn("{}True".format(way), {key[0] for key in area.points})
+
+    def test_off_the_road(self):
+        """Straight on where the road ends"""
+        steps, experiment, _ = self.cross("straight", TCrossing, seconds=40.0)
+        self.assertTrue(experiment.done_off_road)
+        self.assertEqual(steps[-1]["end"], -30)
+        self.assertEqual((steps[-1]["driving"], steps[-1]["speed"], steps[-1]["distance"]), (0, 0, 0))
+        self.assertLess(steps[-1]["outside"], -1)
+
+    def test_oncoming_lane_after_a_junction(self):
+        for turn in ("left", "straight", "right"):
+            for side in (always(-3.5), move(0.0, -3.5, 12.0, 14.0)):
+                steps, experiment, _ = self.cross(turn, side=side, seconds=40.0)
+                self.assertTrue(experiment.done_off_road, turn)
+                self.assertEqual(steps[-1]["driving"], 0)
 
 
 class TestStartFrom(unittest.TestCase):

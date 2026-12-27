@@ -22,9 +22,8 @@ import numpy as np
 
 import carla
 
+from ppo_implementation.ppo_green_area import DRIVABLE, JUNCTION_TOLERANCE, GreenArea
 from ppo_implementation.ppo_route import Route, flat, project
-
-DRIVABLE = carla.LaneType.Driving | carla.LaneType.Parking
 
 MAX_SPEED = 20.0  # km/h, on a free road
 LOOK_AHEAD = 20.0  # m
@@ -39,7 +38,6 @@ MISSED_TURN_PENALTY = -10.0
 GAMMA = 0.99  # the discount of the training
 MAX_OUTSIDE = 8.0  # m from the lane, or from the route: too far to come back
 OFF_ROUTE_LANES = 1.5  # lane widths. A wrong turn, or driving in another lane
-JUNCTION_TOLERANCE = 1.5  # m. The lanes inside a junction do not cover its whole surface
 END_PENALTY = -100.0  # once, for each bad ending
 
 
@@ -57,7 +55,8 @@ class RewardV2:
 
     def __init__(self, rules=None, find_red_lights=False, turn_bonus=0.0, prefer_straight=False,
                  own_lane_only=False, recovery_seconds=RECOVERY_STEPS * STEP_SECONDS, change_lanes=False,
-                 crash_penalty=-END_PENALTY, idle_cost=0.0, driving_bonus=0.0):
+                 crash_penalty=-END_PENALTY, idle_cost=0.0, driving_bonus=0.0, lane_centre_cost=1.0,
+                 all_ways=False):
         rules = rules or {}
         unknown = set(rules) - set(RULES)
         if unknown:
@@ -71,6 +70,8 @@ class RewardV2:
         self.crash_penalty = crash_penalty  # for a collision, leaving the road or falling
         self.idle_cost = idle_cost  # at each step of standing still
         self.driving_bonus = driving_bonus  # at each step of driving along the lane
+        self.lane_centre_cost = lane_centre_cost  # at each step at the edge of the lane, 0: every place is the same
+        self.all_ways = all_ways  # whether every lane and every way through a junction pays, see ppo_green_area.py
         self.recovery_steps = round(recovery_seconds / STEP_SECONDS)
         self.stop_lines = None
 
@@ -83,6 +84,7 @@ class RewardV2:
         self.steady_steps = 0
         self.missed_turn = False
         self.route = None  # optional, see ppo_route.py
+        self.green_area = None
         self.obstacle_gap = None
         self.target = MAX_SPEED
         self.crossed_red = False
@@ -95,6 +97,8 @@ class RewardV2:
 
     def get_outside_distance(self, core):
         """Meters outside the lanes, or too far from the route. 0 where the car is allowed to drive"""
+        if self.green_area is not None:
+            return self.green_area.outside
         location = core.hero.get_location()
         waypoint = core.map.get_waypoint(location, lane_type=DRIVABLE)
         if waypoint is None:
@@ -110,14 +114,25 @@ class RewardV2:
 
     def plan_route(self, core, location):
         self.route = Route(core.map, location, self.prefer_straight)
+        if self.all_ways and self.green_area is None:
+            self.green_area = GreenArea(core.map, location)
+            self.update_green_area(core)
+
+    def update_green_area(self, core):
+        heading = flat(core.hero.get_transform().get_forward_vector())
+        self.green_area.update(core.hero.get_location(), heading / np.linalg.norm(heading))
 
     def update_route(self, core):
         """Moves along the route. After a missed turn, it plans a new one from the lane of the car"""
         location = core.hero.get_location()
         self.route.update(location)
         self.missed_turn = False
+        if self.green_area is not None:
+            self.update_green_area(core)
         if self.change_lanes and self.is_in_next_lane(core):
+            progress = self.route.progress
             self.plan_route(core, location)
+            self.route.progress = progress  # the meters of this step also count
             return
         if abs(self.route.side) <= OFF_ROUTE_LANES * self.route.get_width():
             return
@@ -332,7 +347,9 @@ class RewardV2:
             ("distance", "speed", "heading", "wrong_way", "steering", "lane_centre", "outside",
              "returning", "missed_turn", "turn_bonus", "speed_change", "idling", "driving",
              "end"), 0.0)
-        if self.route is not None:
+        if self.green_area is not None:
+            terms["distance"] = self.green_area.progress
+        elif self.route is not None:
             terms["distance"] = self.route.progress
         elif self.last_location is not None:
             terms["distance"] = float(np.linalg.norm(flat(location) - self.last_location))
@@ -354,20 +371,23 @@ class RewardV2:
 
         angle = None
         terms["returning"] = self.returned
-        terms["missed_turn"] = MISSED_TURN_PENALTY if self.missed_turn else 0.0
+        terms["missed_turn"] = MISSED_TURN_PENALTY if self.missed_turn and not self.all_ways else 0.0
         if self.turn_bonus and self.route.finish_turn():
             terms["turn_bonus"] = self.turn_bonus
         is_outside = bool(self.outside)
+        is_on_lane = waypoint is not None or self.green_area is not None
         if is_outside:
             terms["outside"] = -0.5 - 0.1 * min(self.outside, MAX_OUTSIDE)
             terms["distance"] = 0.0
-        elif waypoint is None:
+        elif not is_on_lane:
             terms["outside"] = -0.5
-        if waypoint is not None:
+        if is_on_lane:
             if not is_outside:
                 terms["speed"] = 1 - abs(speed - self.target) / MAX_SPEED
             if self.route is not None or not waypoint.is_junction:
-                if self.route is not None:
+                if self.green_area is not None:
+                    lane, sideways, width = self.green_area.direction, 0.0, 1.0
+                elif self.route is not None:
                     lane, sideways, width = self.route.get_direction(), abs(self.route.side), self.route.get_width()
                 else:
                     lane = flat(waypoint.transform.get_forward_vector())
@@ -382,11 +402,11 @@ class RewardV2:
                 elif abs(math.sin(angle)) > 0.4 and steer * math.sin(angle) >= 0:
                     terms["steering"] = -0.05
                 if self.rules["lane"]:
-                    terms["lane_centre"] = -min(1.0, sideways / (width / 2))
+                    terms["lane_centre"] = -self.lane_centre_cost * min(1.0, sideways / (width / 2))
 
         if is_idling:
             terms["idling"] = -self.idle_cost
-        elif waypoint is not None and not is_outside and (angle is None or abs(angle) < math.pi / 2):
+        elif is_on_lane and not is_outside and (angle is None or abs(angle) < math.pi / 2):
             terms["driving"] = self.driving_bonus
         terms["end"] = self.get_end_reward(collision, off_road, idle, falling, time_limit)
         return terms, angle

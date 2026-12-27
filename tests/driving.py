@@ -44,11 +44,18 @@ class RoadPoint:
     def __init__(self, x, lane):
         self.x, self.lane = x, lane
         self.road_id = 1 if x < 200 else 2
+        self.section_id, self.s, self.lane_id = 0, x, -1 - lane if lane >= 0 else 1
         self.transform = carla.Transform(
             carla.Location(x=x, y=lane * LANE), carla.Rotation(yaw=180 if lane < 0 else 0))
 
     def next(self, distance):
         return [RoadPoint(self.x + (distance if self.lane >= 0 else -distance), self.lane)]
+
+    def get_left_lane(self):
+        return RoadPoint(self.x, {1: 0, 0: -1, -1: 0}[self.lane])
+
+    def get_right_lane(self):
+        return RoadPoint(self.x, 1) if self.lane == 0 else None
 
 
 class StraightRoad:
@@ -97,6 +104,78 @@ class Junction:
         if not project_to_road and distances[nearest] > LANE / 2 + 0.05:
             return None
         return self.points[nearest]
+
+
+class CrossingPoint:
+    """
+    A road towards +x with one lane, a junction from x=50 on, and up to three roads behind it. Each road also has
+    an oncoming lane (side -1) at its left. 'turn' is None before the junction.
+    """
+    lane_width = LANE
+    lane_type = carla.LaneType.Driving
+    section_id = 0
+    radius = {"left": 12.0, "right": 6.0}  # m
+    turns = ("left", "straight", "right")
+
+    def __init__(self, meters, turn=None, side=1):
+        self.meters, self.turn, self.side, self.s = meters, turn, side, meters
+        self.is_junction = 50 < meters <= self.get_end(turn)
+        self.road_id = "{}{}".format(turn, self.is_junction)
+        self.lane_id = -side
+        x, y, yaw = meters, 0.0, 0.0
+        if turn in self.radius and meters > 50:
+            radius, sign = self.radius[turn], 1 if turn == "right" else -1
+            angle = min((meters - 50) / radius, math.pi / 2)
+            x = 50 + radius * math.sin(angle)
+            y = sign * (radius * (1 - math.cos(angle)) + max(0.0, meters - 50 - radius * math.pi / 2))
+            yaw = sign * math.degrees(angle)
+        if side < 0:  # to the left of the lane
+            x, y = x + LANE * math.sin(math.radians(yaw)), y - LANE * math.cos(math.radians(yaw))
+        self.transform = carla.Transform(carla.Location(x=x, y=y), carla.Rotation(yaw=yaw if side > 0 else yaw + 180))
+
+    @classmethod
+    def get_end(cls, turn):
+        return 50 + cls.radius.get(turn, 12.0) * math.pi / 2
+
+    def next(self, distance):
+        meters = self.meters + distance * self.side
+        turns = self.turns if self.turn is None and meters > 50 else [self.turn]
+        return [type(self)(meters, turn, self.side) for turn in turns]
+
+    def previous(self, distance):
+        meters = self.meters - distance * self.side
+        return [type(self)(meters, self.turn if meters > 50 else None, self.side)]
+
+    def get_left_lane(self):
+        return type(self)(self.meters, self.turn, -self.side)
+
+    def get_right_lane(self):
+        return None
+
+
+class EndPoint(CrossingPoint):
+    """The road ends at the junction: only to the left or to the right"""
+    turns = ("left", "right")
+
+
+class Crossing:
+    point = CrossingPoint
+
+    def __init__(self):
+        self.points = [self.point(meters) for meters in np.arange(0, 50, 0.5)]
+        for turn in self.point.turns:
+            self.points += [self.point(meters, turn) for meters in np.arange(50.25, 150, 0.5)]
+        self.points += [self.point(p.meters, p.turn, -1) for p in self.points if not p.is_junction]
+        self.places = np.array([[p.transform.location.x, p.transform.location.y] for p in self.points])
+
+    def get_waypoint(self, location, project_to_road=True, lane_type=None):
+        distances = np.hypot(self.places[:, 0] - location.x, self.places[:, 1] - location.y)
+        nearest = int(distances.argmin())
+        return self.points[nearest] if project_to_road or distances[nearest] <= LANE / 2 + 0.05 else None
+
+
+class TCrossing(Crossing):
+    point = EndPoint
 
 
 # ---------- Movements: functions of the time in seconds
@@ -157,6 +236,17 @@ def through_junction(turn, side=always(0.0), speed=20.0):
     return place
 
 
+def through_crossing(turn, side=always(0.0), speed=20.0):
+    """Starts 40 m before the junction"""
+    def place(time):
+        meters = 10 + speed / 3.6 * time
+        transform = CrossingPoint(meters, turn if meters > 50 else None).transform
+        right = transform.get_right_vector()
+        offset = carla.Location(right.x * side(time), right.y * side(time))
+        return carla.Transform(transform.location + offset, transform.rotation), speed
+    return place
+
+
 # ---------- The drive
 
 class Light:
@@ -188,10 +278,10 @@ class Car:
 
 
 def drive(place, road=StraightRoad, start_x=0.0, light=None, cars=(), crash_at=math.inf, seconds=40.0,
-          lane_penalty="subtract", print_route=False, settings=SETTINGS):
+          lane_penalty="subtract", print_route=False, settings=SETTINGS, start_y=0.0, way=0):
     """
-    Drives until the end of the episode, or for these seconds. The route starts at (start_x, 0), and always
-    turns left at the junction. Returns the parts of the reward at each step, the experiment and its output.
+    Drives until the end of the episode, or for these seconds. The route starts at (start_x, start_y), and
+    always takes the first way through a junction, or the way with this number. Returns the parts of the reward at each step, the experiment and its output.
     """
     config = copy.deepcopy(settings["env_config"]["experiment"])
     config["others"].update(lane_penalty=lane_penalty, print_route=print_route)
@@ -199,11 +289,11 @@ def drive(place, road=StraightRoad, start_x=0.0, light=None, cars=(), crash_at=m
     experiment.reset()
     lights = [light] if light else []
     core = SimpleNamespace(
-        hero=Car(), npc_vehicles=[Car(*car) for car in cars], map=road(), start_location=carla.Location(x=start_x),
+        hero=Car(), npc_vehicles=[Car(*car) for car in cars], map=road(), start_location=carla.Location(x=start_x, y=start_y),
         world=SimpleNamespace(get_actors=lambda: SimpleNamespace(filter=lambda name: lights)))
 
     steps, output = [], io.StringIO()
-    with mock.patch.object(random, "choice", lambda options: options[0]), contextlib.redirect_stdout(output):
+    with mock.patch.object(random, "choice", lambda options: options[min(way, len(options) - 1)]), contextlib.redirect_stdout(output):
         for count in range(1, round(seconds / STEP) + 1):
             time = count * STEP
             if light:

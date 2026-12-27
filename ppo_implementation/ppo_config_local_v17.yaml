@@ -1,0 +1,9 @@
+# Local settings for a training from new weights: drive, do not stand still and stay on the road, with the same
+# reward everywhere on the side of the road with the direction of the car, also between two lanes. The rest is
+# the same as in ppo_config_local_v16.yaml. No --start-from
+base: "ppo_config_local_v16.yaml"
+
+env_config:
+  experiment:
+    others:
+      lane_centre_cost: 0.0  # no cost for the distance from the centre of the lane
