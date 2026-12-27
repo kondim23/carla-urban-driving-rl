@@ -12,6 +12,8 @@ switched off in 'reward_rules', to measure how much each one helps:
 Without any of them, the reward is the same as in the thesis.
 
 'turn_bonus' is a reward for each junction that the car passes in the direction of its route.
+
+With 'own_lane_only', only the lane of the route counts as inside. Without it, the next lane does too.
 """
 
 import math
@@ -30,6 +32,7 @@ STOP_GAP = 2.0  # m, free space that should be left to an obstacle or a stop lin
 BRAKING = 3.0  # m/s2, comfortable braking
 LONGEST_VEHICLE = 20.0  # m, more than any vehicle of CARLA. Only skips the ones far away
 CORRIDOR_MARGIN = 0.3  # m, added on each side of the car
+STEP_SECONDS = 0.05
 RECOVERY_STEPS = 200  # 10 seconds to come back to the lane
 STEADY_STEPS = 20  # 1 second in the lane, then the time starts again
 MISSED_TURN_PENALTY = -10.0
@@ -52,7 +55,8 @@ LIGHTS = ("none", "Green", "Yellow", "Red")
 class RewardV2:
     """Computes each part of the reward separately"""
 
-    def __init__(self, rules=None, find_red_lights=False, turn_bonus=0.0, prefer_straight=False):
+    def __init__(self, rules=None, find_red_lights=False, turn_bonus=0.0, prefer_straight=False,
+                 own_lane_only=False, recovery_seconds=RECOVERY_STEPS * STEP_SECONDS):
         rules = rules or {}
         unknown = set(rules) - set(RULES)
         if unknown:
@@ -61,6 +65,8 @@ class RewardV2:
         self.find_red_lights = find_red_lights  # whether to look for crossings of stop lines at red
         self.turn_bonus = turn_bonus
         self.prefer_straight = prefer_straight  # see ppo_route.py
+        self.own_lane_only = own_lane_only
+        self.recovery_steps = round(recovery_seconds / STEP_SECONDS)
         self.stop_lines = None
 
     def reset(self):
@@ -91,7 +97,10 @@ class RewardV2:
         distance = float(np.linalg.norm(flat(location) - flat(waypoint.transform.location)))
         outside = distance - waypoint.lane_width / 2 - (JUNCTION_TOLERANCE if waypoint.is_junction else 0)
         if self.route is not None:
-            outside = max(outside, abs(self.route.side) - OFF_ROUTE_LANES * self.route.get_width())
+            # Inside a junction, the car can cut the corner or drive a wider turn
+            only_this_lane = self.own_lane_only and not self.route.is_in_junction()
+            limit = 0.5 if only_this_lane else OFF_ROUTE_LANES
+            outside = max(outside, abs(self.route.side) - limit * self.route.get_width())
         return max(0.0, outside)
 
     def plan_route(self, core, location):
@@ -105,6 +114,8 @@ class RewardV2:
         if abs(self.route.side) <= OFF_ROUTE_LANES * self.route.get_width():
             return
         waypoint = core.map.get_waypoint(location, project_to_road=False, lane_type=carla.LaneType.Driving)
+        if self.own_lane_only and waypoint is not None and waypoint.road_id in self.route.get_near_roads():
+            return  # another lane of the same road is not a missed turn
         heading = flat(core.hero.get_transform().get_forward_vector())
         if waypoint is not None and np.dot(heading, flat(waypoint.transform.get_forward_vector())) > 0.5:
             self.plan_route(core, location)
@@ -113,7 +124,7 @@ class RewardV2:
     def is_off_road(self, core):
         """
         Call it once per step. Outside the lanes, or off the route, the car gets time to come back:
-        the episode only ends after RECOVERY_STEPS outside, or very far away. The time starts again
+        the episode only ends after 'recovery_steps' outside, or very far away. The time starts again
         when the car has been back for STEADY_STEPS.
         """
         if not self.rules["lane"]:
@@ -128,7 +139,7 @@ class RewardV2:
             return False
         self.steady_steps = 0
         self.outside_steps += 1
-        return self.outside > MAX_OUTSIDE or self.outside_steps >= RECOVERY_STEPS
+        return self.outside > MAX_OUTSIDE or self.outside_steps >= self.recovery_steps
 
     @staticmethod
     def get_path(location, heading, waypoint):

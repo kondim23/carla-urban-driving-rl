@@ -23,10 +23,13 @@ from ppo_implementation.ppo_experiment import PPOExperiment
 from ppo_implementation.ppo_local_run import get_kl_factor, start_from
 from ppo_implementation.ppo_model import PPOModel
 from ppo_implementation.ppo_route import Route
-from tests.driving import Junction, always, drive, load, move, through_junction
+from tests.driving import (
+    STEP, Junction, JunctionPoint, always, drive, load, move, on_road, there_and_back, through_junction)
 from tests.test_route import FakeMap
 
-V8, LANE_STAGE, ROUTE_STAGE = (load("ppo_config_local_{}.yaml".format(name)) for name in ("v8", "v10", "v11"))
+JUNCTION_END = JunctionPoint.end  # m
+V8, LANE_STAGE, ROUTE_STAGE, OWN_LANE, OWN_LANE_ROUTE = (
+    load("ppo_config_local_{}.yaml".format(name)) for name in ("v8", "v10", "v11", "v12", "v13"))
 
 
 class TestSettings(unittest.TestCase):
@@ -37,7 +40,8 @@ class TestSettings(unittest.TestCase):
         self.assertEqual(experiment.reward_v2.turn_bonus, 0)
 
     def test_stages(self):
-        for settings, straight, bonus in ((LANE_STAGE, True, 0), (ROUTE_STAGE, False, 50)):
+        for settings, straight, bonus in ((LANE_STAGE, True, 0), (ROUTE_STAGE, False, 50),
+                                          (OWN_LANE, True, 0), (OWN_LANE_ROUTE, False, 50)):
             experiment = PPOExperiment(settings["env_config"]["experiment"])
             self.assertEqual(experiment.config["background_activity"]["n_vehicles"], 0)
             self.assertTrue(experiment.config["background_activity"]["green_lights"])
@@ -103,6 +107,74 @@ class TestTurnBonus(unittest.TestCase):
         settings["others"]["turn_bonus"] = 50.0
         with self.assertRaises(ValueError):
             PPOExperiment(settings)
+
+
+class TestOwnLane(unittest.TestCase):
+    """Only the lane of the route pays, and there are 3 seconds to come back to it"""
+
+    def test_settings(self):
+        reward = PPOExperiment(V8["env_config"]["experiment"]).reward_v2
+        self.assertEqual((reward.own_lane_only, reward.recovery_steps), (False, 200))
+        for settings in (OWN_LANE, OWN_LANE_ROUTE):
+            reward = PPOExperiment(settings["env_config"]["experiment"]).reward_v2
+            self.assertEqual((reward.own_lane_only, reward.recovery_steps), (True, 60))
+            self.assertEqual(settings["env_config"]["experiment"]["hero"]["random_start"]["max_side"], 1.5)
+
+    def test_next_lane(self):
+        side = move(0.0, 3.5, 1.0, 3.0)
+        steps, experiment, _ = drive(on_road(side), settings=OWN_LANE)
+        self.assertTrue(experiment.done_off_road)
+        self.assertEqual(steps[-1]["end"], -100)
+        crossed = next(i for i in range(1, 100) if side(i * STEP) > 1.75)
+        self.assertAlmostEqual(len(steps), crossed + 59, delta=1)
+        for terms in steps[crossed:]:
+            self.assertEqual((terms["distance"], terms["speed"], terms["missed_turn"]), (0, 0, 0))
+        steps, experiment, _ = drive(on_road(side), settings=LANE_STAGE, seconds=20.0)
+        self.assertFalse(experiment.done_off_road)
+        self.assertGreater(steps[-1]["distance"], 0)
+
+    def test_back_in_time(self):
+        _, experiment, _ = drive(on_road(there_and_back(2.5)), settings=OWN_LANE, seconds=20.0)
+        self.assertFalse(experiment.done_off_road)
+
+    def test_in_the_lane_as_before(self):
+        a, b = (drive(on_road(there_and_back(1.6)), settings=settings, seconds=10.0)[0]
+                for settings in (OWN_LANE, LANE_STAGE))
+        self.assertEqual(a, b)
+
+    def test_junction(self):
+        """2.5 m to the side is allowed inside the junction, but not after it"""
+        steps, experiment, _ = drive(through_junction("left", side=move(0.0, 2.5, 5.6, 6.5)), start_x=20.0,
+                                     settings=OWN_LANE_ROUTE, road=Junction, seconds=18.0)
+        self.assertTrue(experiment.done_off_road)
+        end = (JUNCTION_END - 20) / (20 / 3.6)  # s
+        self.assertAlmostEqual(len(steps) * STEP, end + 3.0, delta=0.4)
+
+    def test_wrong_turn_gets_a_new_route(self):
+        steps, _, _ = drive(through_junction("straight"), start_x=20.0, settings=OWN_LANE_ROUTE, road=Junction,
+                            seconds=14.0)
+        self.assertEqual([t["missed_turn"] for t in steps if t["missed_turn"]], [-10.0])
+        self.assertGreater(steps[-1]["distance"], 0)
+
+    def test_needs_the_v2_reward(self):
+        settings = load("ppo_config_local_v4.yaml")["env_config"]["experiment"]
+        settings["others"]["own_lane_only"] = True
+        with self.assertRaises(ValueError):
+            PPOExperiment(settings)
+
+
+class TestFalling(unittest.TestCase):
+    def test_height_of_the_road(self):
+        """Only the height above the road counts, not the height on the map"""
+        for road, car, falls in ((0.0, 0.0, False), (-8.0, -8.0, False), (0.0, -3.0, True), (9.0, 5.0, True)):
+            experiment = PPOExperiment(LANE_STAGE["env_config"]["experiment"])
+            experiment.reset()
+            point = SimpleNamespace(transform=carla.Transform(carla.Location(z=road)))
+            hero = SimpleNamespace(get_location=lambda: carla.Location(z=car), get_velocity=carla.Vector3D)
+            core = SimpleNamespace(hero=hero, map=SimpleNamespace(get_waypoint=lambda location: point))
+            with mock.patch.object(experiment.reward_v2, "is_off_road", return_value=False):
+                experiment.get_done_status(None, core)
+            self.assertEqual(experiment.done_falling, falls)
 
 
 def make_model(seed, **settings):

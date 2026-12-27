@@ -15,6 +15,7 @@ from ppo_implementation.ppo_route import COMMANDS
 
 
 SPEED_SCALE = 40.0  # km/h that the network gets as 1
+FALLING_DEPTH = 2.0  # m below the nearest road. Not an absolute height, because some towns have hills
 GROUND = ("static.sidewalk", "static.road", "static.roadline", "static.ground", "static.terrain")
 
 
@@ -37,9 +38,12 @@ class PPOExperiment(BaseExperiment):
         self.red_light_ends = self.config["others"].get("red_light_ends", False)
         turn_bonus = self.config["others"].get("turn_bonus", 0.0)
         prefer_straight = self.config["others"].get("prefer_straight", False)
+        own_lane_only = self.config["others"].get("own_lane_only", False)
         self.reward_v2 = None  # the v2 or the v3 reward, which have the same functions
         if reward == "v2":
-            self.reward_v2 = RewardV2(self.config["others"].get("reward_rules"), self.red_light_ends, turn_bonus, prefer_straight)
+            self.reward_v2 = RewardV2(
+                self.config["others"].get("reward_rules"), self.red_light_ends, turn_bonus, prefer_straight,
+                own_lane_only, self.config["others"].get("recovery_seconds", 10.0))
         elif reward == "v3":
             self.reward_v2 = RewardV3(
                 self.config["others"]["reward_weights"], self.config["others"].get("lane_penalty", "subtract"),
@@ -59,6 +63,8 @@ class PPOExperiment(BaseExperiment):
             raise ValueError("The ending at a red light needs a route")
         if turn_bonus and not (self.use_route and reward == "v2"):
             raise ValueError("The turn bonus needs a route and the v2 reward")
+        if own_lane_only and not (self.use_route and reward == "v2"):
+            raise ValueError("'own_lane_only' needs a route and the v2 reward")
         if prefer_straight and not self.use_route:
             raise ValueError("'prefer_straight' needs a route")
         self.print_route = self.config["others"].get("print_route", True)
@@ -220,7 +226,8 @@ class PPOExperiment(BaseExperiment):
             self.time_idle += 1
         self.time_episode += 1
         self.done_time_episode = self.max_time_episode < self.time_episode
-        self.done_falling = hero.get_location().z < -0.5
+        road = core.map.get_waypoint(hero.get_location())
+        self.done_falling = hero.get_location().z < road.transform.location.z - FALLING_DEPTH
 
         if self.reward_v2 is not None:
             self.done_off_road = self.reward_v2.is_off_road(core)

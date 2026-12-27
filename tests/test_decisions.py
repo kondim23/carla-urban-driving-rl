@@ -42,6 +42,8 @@ class FakeCore:
         self.ticks, self.images, self.controls = 0, [], []
         self.crash_at, self.speed = crash_at, speed
         self.hero = SimpleNamespace(speed=speed, get_location=lambda: SimpleNamespace(z=0.0))
+        road = SimpleNamespace(transform=SimpleNamespace(location=SimpleNamespace(z=0.0)))
+        self.map = SimpleNamespace(get_waypoint=lambda location: road)
 
     def tick(self, control, meanwhile=None, has_images=True):
         self.ticks += 1
