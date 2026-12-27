@@ -178,6 +178,17 @@ class PPOModel(TorchRLModule, InferenceOnlyAPI, ValueFunctionAPI):
                 raise ValueError("'command_layers' needs the direction as input. Set 'route: True' in the settings.")
             self.policy_net.split_output(self.observation_space["command"].shape[0])
 
+    def raise_randomness(self, extra_log_std):
+        """Adds this number to the logarithm of the standard deviation of each action: more random actions"""
+        network = self.policy_net
+        if not isinstance(network, CommandNetwork):
+            outputs = [network[-2]]
+        else:
+            outputs = network.outputs if network.num_commands else [network.output]
+        with torch.no_grad():
+            for output in outputs:
+                output.bias[self.action_space.shape[0]:] += extra_log_std
+
     def get_non_inference_attributes(self):
         return ["value_net"]
 

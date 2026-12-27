@@ -8,11 +8,13 @@ result.json, progress.csv and the TensorBoard events. Each run of the program ha
   network_000010     only the network that drives, every few iterations. For test drives
 """
 
+import json
 import os
 import re
 import shutil
 import time
 
+from ray.rllib.policy.sample_batch import DEFAULT_POLICY_ID
 from ray.tune.logger import CSVLoggerCallback, JsonLoggerCallback, TBXLoggerCallback
 
 
@@ -36,12 +38,44 @@ def get_iteration(checkpoint):
     return int(re.search(r"_(\d+)$", os.path.basename(os.path.normpath(checkpoint))).group(1)) + 1
 
 
-def run_local(config, directory, checkpoint, stop, keep_checkpoints, network_frequency):
-    """stop: the training ends when one of these results is reached, for example {"training_iteration": 25}"""
+def get_kl_factor(checkpoint):
+    """The KL factor of PPO after the iteration of a checkpoint, from the results of its training"""
+    iteration = get_iteration(checkpoint)
+    path = os.path.join(os.path.dirname(os.path.normpath(checkpoint)), "result.json")
+    with open(path) as f:
+        for line in f:
+            result = json.loads(line)
+            if result["training_iteration"] == iteration:
+                return result["learners"][DEFAULT_POLICY_ID]["curr_kl_coeff"]
+    raise ValueError("{} has no results of iteration {}".format(path, iteration))
+
+
+def start_from(algorithm, network, kl_factor, extra_log_std=0.0):
+    """
+    A new training that starts with the weights of a trained network, for the policy and the value, and with
+    its KL factor. The optimiser and the iterations start new. 'extra_log_std' makes the actions more random.
+    """
+    learner = algorithm.learner_group._learner
+    module = learner.module[DEFAULT_POLICY_ID].unwrapped()
+    module.load_state_dict(network.state_dict())  # stops here if a part is missing
+    module.raise_randomness(extra_log_std)
+    learner.curr_kl_coeffs_per_module[DEFAULT_POLICY_ID].data.fill_(kl_factor)
+    algorithm.env_runner_group.sync_weights(from_worker_or_learner_group=algorithm.learner_group, inference_only=True)
+    print("Starts with a trained network. KL factor: {:.3f}, added to the log std: {:.3f}".format(
+        kl_factor, extra_log_std), flush=True)
+
+
+def run_local(config, directory, checkpoint, stop, keep_checkpoints, network_frequency, start=None):
+    """
+    stop: the training ends when one of these results is reached, for example {"training_iteration": 25}
+    start: optional arguments of 'start_from', for a new training
+    """
     algorithm = config.build_algo()
     if checkpoint is not None:
         algorithm.restore_from_path(checkpoint)
         algorithm._iteration = get_iteration(checkpoint)  # goes on counting, as Tune does
+    elif start is not None:
+        start_from(algorithm, **start)
 
     path = os.path.join(directory, time.strftime("PPO_%Y-%m-%d_%H-%M-%S"))
     run = LocalRun(path, config.to_dict())

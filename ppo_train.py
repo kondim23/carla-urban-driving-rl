@@ -13,7 +13,7 @@ from ray.rllib.algorithms.ppo import PPO
 from rllib_integration.carla_core import kill_all_servers
 from rllib_integration.helper import get_checkpoint, launch_tensorboard
 
-from ppo_implementation.ppo_local_run import run_local
+from ppo_implementation.ppo_local_run import get_kl_factor, run_local
 from ppo_implementation.ppo_settings import build_config, load_network, load_settings
 
 
@@ -27,10 +27,17 @@ def run(args):
         if checkpoint is not None:
             load_network(checkpoint, args.settings)  # stops here if the checkpoint does not fit
 
+        start = None
+        if args.start_from is not None and checkpoint is None:
+            start = {
+                "network": load_network(args.start_from, args.settings),
+                "kl_factor": get_kl_factor(args.start_from),
+                "extra_log_std": args.settings.get("start_from", {}).get("extra_log_std", 0.0)}
+
         if not args.auto:
             ray.init(**args.settings.get("ray", {}))
             run_local(args.config, os.path.join(args.directory, args.name), checkpoint, stop,
-                      args.keep_checkpoints, args.network_frequency)
+                      args.keep_checkpoints, args.network_frequency, start)
             return
 
         if checkpoint is not None:
@@ -75,6 +82,11 @@ def main():
                            action="store_true",
                            default=False,
                            help="Flag to restore from the specified directory")
+    argparser.add_argument("--start-from",
+                           metavar="CHECKPOINT",
+                           default=None,
+                           help="Full checkpoint of another local run. A new local training starts with its networks "
+                                "(default: new networks). With --restore, the run continues from its own checkpoint")
     argparser.add_argument("--overwrite",
                            action="store_true",
                            default=False,
@@ -110,6 +122,8 @@ def main():
 
 
     args = argparser.parse_args()
+    if args.start_from is not None and args.auto:
+        argparser.error("--start-from only works without --auto")
     args.directory = os.path.abspath(args.directory)
     args.settings = load_settings(args.configuration_file)
     args.config = build_config(args.settings)

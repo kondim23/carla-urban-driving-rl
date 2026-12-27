@@ -187,6 +187,7 @@ Tested on Windows 10 with 16 GB of RAM and a GTX 1060 with 6 GB. Windows uses fr
    python ppo_train.py ppo_implementation/ppo_config_local_v8.yaml -d ray_results -n smoke_test --stop-iters 2 --tboff
    ```
    Ctrl+C stops a training at any time. There is a save after every round, and the same command with `--restore` continues from the newest one. `--stop-iters` counts all rounds, also the earlier ones, so use a higher number to continue, for example 4.
+   `--start-from <path-to-checkpoint>` starts a new training with the networks of an earlier one. `extra_log_std` in the settings makes the actions more random again at its start.
 6. Drive for 60 seconds with a checkpoint of the training:
    ```powershell
    python ppo_inference_ray.py ppo_implementation/ppo_config_local_v8.yaml <path-to-checkpoint> --seconds 60
