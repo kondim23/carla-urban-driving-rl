@@ -21,15 +21,15 @@ from gymnasium.spaces import Box, Dict
 import numpy as np
 
 from ppo_implementation.ppo_experiment import PPOExperiment
-from ppo_implementation.ppo_green_area import GreenArea
+from ppo_implementation.ppo_green_area import GreenArea, OneLaneArea
 from ppo_implementation.ppo_local_run import get_kl_factor, start_from
 from ppo_implementation.ppo_model import PPOModel
 from ppo_implementation.ppo_route import Route
 from ppo_implementation.ppo_turn_starts import FURTHEST, NEAREST, TurnStarts
 from rllib_integration.carla_core import CarlaCore
 from tests.driving import (
-    STEP, Crossing, CrossingPoint, EndPoint, Junction, JunctionPoint, TCrossing, always, drive, get_total, load, move,
-    on_road, there_and_back, through_crossing, through_junction)
+    STEP, Crossing, CrossingPoint, EndPoint, Junction, JunctionPoint, RoadPoint, StraightRoad, TCrossing, always, drive,
+    get_total, load, move, on_road, there_and_back, through_crossing, through_junction)
 from tests.test_route import FakeMap
 
 JUNCTION_END = JunctionPoint.end  # m
@@ -42,6 +42,7 @@ ANY_PLACE = load("ppo_config_local_v17.yaml")
 ALL_WAYS = load("ppo_config_local_v18.yaml")
 TURN_STARTS = load("ppo_config_local_v19.yaml")
 TWO_TOWNS = load("ppo_config_local_v20.yaml")
+ONE_LANE = load("ppo_config_local_v21.yaml")
 
 
 class TestSettings(unittest.TestCase):
@@ -532,6 +533,121 @@ class TestTwoTowns(unittest.TestCase):
         core.map = object()
         reward.load_stop_lines(core)
         self.assertEqual(world.get_actors.call_count, 2)
+
+
+class TestOneLane(unittest.TestCase):
+    """Only the lane of the start pays, until the next junction"""
+
+    @staticmethod
+    def drive(side, speed=always(20.0), start=0.0, seconds=20.0, limit=None, **options):
+        settings = copy.deepcopy(ONE_LANE)
+        if limit:
+            settings["env_config"]["experiment"]["others"]["other_lane_seconds"] = limit
+        return drive(on_road(side, speed), settings=settings, start_y=start, seconds=seconds, **options)
+
+    def test_settings(self):
+        experiment = PPOExperiment(ONE_LANE["env_config"]["experiment"])
+        reward, random_start = experiment.reward_v2, experiment.config["hero"]["random_start"]
+        self.assertEqual((reward.all_ways, reward.one_lane, reward.lane_centre_cost), (True, True, 1.0))
+        self.assertEqual((reward.crash_penalty, reward.other_lane_penalty, reward.other_lane_limit), (100, 30, 200))
+        self.assertEqual((random_start["max_side"], random_start["turn_starts"], random_start["equal_lane_time"]),
+                         (1.5, 0.25, True))
+        self.assertFalse(PPOExperiment(ALL_WAYS["env_config"]["experiment"]).reward_v2.one_lane)
+        settings = copy.deepcopy(ONE_LANE["env_config"]["experiment"])
+        settings["others"]["all_ways"] = False
+        with self.assertRaises(ValueError):
+            PPOExperiment(settings)
+
+    def test_both_lanes_pay_the_same(self):
+        for speed in (5.0, 20.0):
+            for offset in (0.0, 1.0, -1.0, 1.7):
+                left = self.drive(always(offset), always(speed), 0.0, 45.0)[0]
+                right = self.drive(always(3.5 + offset), always(speed), 3.5, 45.0)[0]
+                self.assertEqual(sum(t["outside"] for t in left), 0)
+                np.testing.assert_allclose([sum(t.values()) for t in left], [sum(t.values()) for t in right], atol=1e-6)
+                self.assertAlmostEqual(left[50]["lane_centre"], -abs(offset) / 1.75, places=4)
+        # leaving to the next lane costs the same from both
+        out = [get_total(self.drive(move(a, b, 2.0, 4.0), start=a)[0]) for a, b in ((0.0, 3.5), (3.5, 0.0))]
+        self.assertAlmostEqual(*out, places=5)
+
+    def test_bad_driving_in_the_lane_pays(self):
+        for start in (0.0, 3.5):
+            for speed in (3.5, 6.0, 10.0, 20.0, 30.0):
+                for side in (0.0, 0.9, 1.5):
+                    for place in (always(start + side), lambda time: start + side * math.sin(speed / 12 * time)):
+                        steps = self.drive(place, always(speed), start, 30.0)[0]
+                        self.assertGreater(min(sum(t.values()) for t in steps), 0.1, (speed, side))
+
+    def test_other_lane(self):
+        for start, other in ((0.0, 3.5), (3.5, 0.0)):
+            for limit in (10.0, 3.0):
+                steps, experiment, _ = self.drive(move(start, other, 1.0, 3.0), start=start, limit=limit)
+                self.assertTrue(experiment.done_off_road)
+                self.assertEqual(steps[-1]["end"], -30)
+                self.assertEqual([steps[-1][k] for k in ("driving", "speed", "distance")], [0, 0, 0])
+                self.assertAlmostEqual(len(steps) * STEP, 2.0 + limit, delta=0.2)
+
+    def test_coming_back_pays_more_than_staying(self):
+        """From each moment in the other lane, with 10 and with 3 seconds"""
+        for start, other in ((0.0, 3.5), (3.5, 0.0)):
+            for limit, moments in ((10.0, (3.5, 6.0, 9.0)), (3.0, (2.2, 2.8))):
+                stay = self.drive(move(start, other, 1.0, 2.0), start=start, limit=limit, seconds=40.0)[0]
+                for back in moments:
+                    path = lambda time: (move(start, other, 1.0, 2.0)(time) if time < back
+                                         else move(other, start, back, back + 1.5)(time))
+                    steps, experiment, _ = self.drive(path, start=start, limit=limit, seconds=40.0)
+                    self.assertFalse(experiment.is_failure(), (limit, back))
+                    first = round(back / STEP)
+                    self.assertGreater(get_total(steps[first:]), get_total(stay[first:]) + 1, (limit, back))
+                never = self.drive(always(start), start=start, limit=limit, seconds=40.0)[0]
+                self.assertGreater(get_total(never), get_total(steps))
+
+    def test_standing_still_does_not_pay(self):
+        """Less than bad driving in the lane, staying in the other lane, or a crash after 2 seconds of driving"""
+        for start in (0.0, 3.5):
+            other = 3.5 - start
+            stand = get_total(self.drive(always(start), always(0.0), start)[0])
+            for place, options in ((always(start + 1.5), {"speed": always(3.5)}), (move(start, other, 1.0, 3.0), {}),
+                                   (always(start), {"crash_at": 2.0}), (always(start), {"crash_at": 4.0})):
+                self.assertLess(stand, get_total(self.drive(place, start=start, **options)[0]))
+            standing, experiment, _ = self.drive(always(other), always(0.0), start)
+            self.assertTrue(experiment.done_time_idle)
+            self.assertEqual(standing[-1]["end"], -100)
+            self.assertLess(get_total(standing), get_total(self.drive(always(other), start=start)[0]) - 1)
+
+    def test_off_the_road(self):
+        """The oncoming lane and the pavement cost more than the other lane"""
+        for side in (-3.5, 7.5):
+            steps, experiment, _ = self.drive(move(0.0, side, 1.0, 2.0), seconds=30.0)
+            self.assertTrue(experiment.done_off_road)
+            self.assertEqual(steps[-1]["end"], -100)
+
+    def test_every_way_through_a_junction(self):
+        """No cost inside it, and the lane after it is the lane of the car"""
+        for turn in ("left", "straight", "right"):
+            for way in range(3):
+                steps, experiment, _ = drive(through_crossing(turn), road=Crossing, settings=ONE_LANE, seconds=16.0, way=way)
+                self.assertFalse(experiment.is_failure())
+                self.assertGreater(min(sum(t.values()) for t in steps[1:]), 1.9, (turn, way))
+                self.assertEqual(sum(t["outside"] for t in steps), 0)
+
+    def test_new_lane_after_a_junction(self):
+        """Two lanes, and a junction between x=50 and x=70. The car changes the lane before it or in it"""
+        def is_junction(point):
+            return 50 <= point.x < 70
+        with mock.patch.object(RoadPoint, "is_junction", property(is_junction)):
+            area = OneLaneArea(StraightRoad(), carla.Location(x=20))
+            seen = []
+            for x in np.arange(20, 110, 0.25):
+                y = 0.0 if x < 30 else 3.5 if x < 90 else 0.0
+                area.update(carla.Location(x=float(x), y=y), np.array([1.0, 0.0]))
+                seen.append((float(x), area.in_other_lane, round(area.outside, 2)))
+        for x, in_other_lane, outside in seen:
+            expected = 30 <= x < 49 or x >= 90
+            if not 48 < x < 71:
+                self.assertEqual((in_other_lane, outside), (expected, 1.75 if expected else 0.0), x)
+            elif 51 < x < 69:
+                self.assertEqual((in_other_lane, outside), (False, 0.0), x)
 
 
 if __name__ == "__main__":

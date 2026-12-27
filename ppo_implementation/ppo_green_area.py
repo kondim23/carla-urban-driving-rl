@@ -38,6 +38,8 @@ class GreenArea:
         self.outside = 0.0  # m
         self.progress = 0.0  # m along the lanes since the last update
         self.direction = None  # of the lane, or of the way through the junction that fits the heading best
+        self.side, self.width = 0.0, 1.0  # m from the lane centre, and width of the lane. Here every place is the same
+        self.in_other_lane = False
         start = map_.get_waypoint(location, lane_type=carla.LaneType.Driving)
         self.add(start, 0)
         while start.is_junction and start.previous(1.0):  # from the road before it, to know every way
@@ -134,3 +136,58 @@ class GreenArea:
             return math.inf
         distance = float(np.linalg.norm(position - flat(waypoint.transform.location)))
         return max(0.0, distance - waypoint.lane_width / 2 - JUNCTION_TOLERANCE, too_far)
+
+
+class OneLaneArea(GreenArea):
+    """
+    Only one lane of the green area: the one of the start point, until the next junction. Inside a junction every
+    way is right, and after it the lane where the car comes out is the next one.
+    """
+
+    def __init__(self, map_, location):
+        super().__init__(map_, location)
+        start = map_.get_waypoint(location, lane_type=carla.LaneType.Driving)
+        self.lane = None if start.is_junction else start  # the point of the lane next to the car
+
+    def update(self, location, heading):
+        super().update(location, heading)
+        self.side, self.width, self.in_other_lane = 0.0, 1.0, False
+        position = flat(location)
+        nearest = self.map.get_waypoint(location, lane_type=carla.LaneType.Driving)
+        if nearest is None or nearest.is_junction:
+            self.lane = None
+            return
+        if self.lane is None or not self.follow_lane(position):
+            self.lane = self.get_nearest_lane(position)
+            if self.lane is None:
+                return
+        forward = flat(self.lane.transform.get_forward_vector())
+        offset = position - flat(self.lane.transform.location)
+        self.side = abs(float(forward[0] * offset[1] - forward[1] * offset[0])) / float(np.linalg.norm(forward))
+        self.width = self.lane.lane_width
+        beside = max(0.0, self.side - self.width / 2)
+        self.in_other_lane = beside > 0 and self.outside == 0
+        self.outside = max(self.outside, beside)
+
+    @staticmethod
+    def get_distance(waypoint, position):
+        return float(np.linalg.norm(flat(waypoint.transform.location) - position))
+
+    def get_nearest_lane(self, position):
+        """The nearest lane with the direction of the car"""
+        lanes = [lane for lane in self.waypoints.values() if not lane.is_junction]
+        return min(lanes, key=lambda lane: self.get_distance(lane, position), default=None)
+
+    def follow_lane(self, position):
+        """Moves along the lane with the car. False when the lane has ended without a junction"""
+        while True:
+            following = self.lane.next(1.0)
+            if not following:
+                return self.get_distance(self.lane, position) < EDGE + self.lane.lane_width
+            options = [lane for lane in following if not lane.is_junction]
+            if not options:
+                return True
+            ahead = min(options, key=lambda lane: self.get_distance(lane, position))
+            if self.get_distance(ahead, position) >= self.get_distance(self.lane, position):
+                return True
+            self.lane = ahead

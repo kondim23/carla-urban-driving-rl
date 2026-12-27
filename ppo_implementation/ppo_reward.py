@@ -22,7 +22,7 @@ import numpy as np
 
 import carla
 
-from ppo_implementation.ppo_green_area import DRIVABLE, JUNCTION_TOLERANCE, GreenArea
+from ppo_implementation.ppo_green_area import DRIVABLE, JUNCTION_TOLERANCE, GreenArea, OneLaneArea
 from ppo_implementation.ppo_route import Route, flat, project
 
 MAX_SPEED = 20.0  # km/h, on a free road
@@ -56,7 +56,8 @@ class RewardV2:
     def __init__(self, rules=None, find_red_lights=False, turn_bonus=0.0, prefer_straight=False,
                  own_lane_only=False, recovery_seconds=RECOVERY_STEPS * STEP_SECONDS, change_lanes=False,
                  crash_penalty=-END_PENALTY, idle_cost=0.0, driving_bonus=0.0, lane_centre_cost=1.0,
-                 all_ways=False):
+                 all_ways=False, one_lane=False, other_lane_seconds=RECOVERY_STEPS * STEP_SECONDS,
+                 other_lane_penalty=-END_PENALTY):
         rules = rules or {}
         unknown = set(rules) - set(RULES)
         if unknown:
@@ -72,6 +73,9 @@ class RewardV2:
         self.driving_bonus = driving_bonus  # at each step of driving along the lane
         self.lane_centre_cost = lane_centre_cost  # at each step at the edge of the lane, 0: every place is the same
         self.all_ways = all_ways  # whether every lane and every way through a junction pays, see ppo_green_area.py
+        self.one_lane = one_lane  # with 'all_ways': only the lane of the start pays, until the next junction
+        self.other_lane_penalty = other_lane_penalty  # after too much time in another lane of the direction
+        self.other_lane_limit = round(other_lane_seconds / STEP_SECONDS)
         self.recovery_steps = round(recovery_seconds / STEP_SECONDS)
         self.stop_lines = None
         self.stop_lines_map = None  # they are read again in another town
@@ -82,6 +86,8 @@ class RewardV2:
         self.outside = None  # m outside the lanes
         self.returned = 0.0  # m closer to the lane than in the last step
         self.outside_steps = 0
+        self.other_lane_steps = 0
+        self.done_other_lane = False
         self.steady_steps = 0
         self.missed_turn = False
         self.route = None  # optional, see ppo_route.py
@@ -116,7 +122,7 @@ class RewardV2:
     def plan_route(self, core, location):
         self.route = Route(core.map, location, self.prefer_straight)
         if self.all_ways and self.green_area is None:
-            self.green_area = GreenArea(core.map, location)
+            self.green_area = (OneLaneArea if self.one_lane else GreenArea)(core.map, location)
             self.update_green_area(core)
 
     def update_green_area(self, core):
@@ -170,8 +176,13 @@ class RewardV2:
             self.steady_steps += 1
             if self.steady_steps >= STEADY_STEPS:
                 self.outside_steps = 0
+                self.other_lane_steps = 0
             return False
         self.steady_steps = 0
+        if self.green_area is not None and self.green_area.in_other_lane:
+            self.other_lane_steps += 1
+            self.done_other_lane = self.outside > MAX_OUTSIDE or self.other_lane_steps >= self.other_lane_limit
+            return self.done_other_lane
         self.outside_steps += 1
         return self.outside > MAX_OUTSIDE or self.outside_steps >= self.recovery_steps
 
@@ -323,6 +334,8 @@ class RewardV2:
         if self.rules["endings"]:
             if idle or self.crossed_red:
                 return END_PENALTY
+            if self.done_other_lane and not collision and not falling:
+                return -self.other_lane_penalty
             return -self.crash_penalty if collision or off_road or falling else 0.0
         return float(100 * time_limit - 100 * (collision + self.crossed_red + off_road + idle) - 40 * falling)
 
@@ -388,7 +401,7 @@ class RewardV2:
                 terms["speed"] = 1 - abs(speed - self.target) / MAX_SPEED
             if self.route is not None or not waypoint.is_junction:
                 if self.green_area is not None:
-                    lane, sideways, width = self.green_area.direction, 0.0, 1.0
+                    lane, sideways, width = self.green_area.direction, self.green_area.side, self.green_area.width
                 elif self.route is not None:
                     lane, sideways, width = self.route.get_direction(), abs(self.route.side), self.route.get_width()
                 else:
@@ -403,7 +416,7 @@ class RewardV2:
                     terms["wrong_way"] = -0.5
                 elif abs(math.sin(angle)) > 0.4 and steer * math.sin(angle) >= 0:
                     terms["steering"] = -0.05
-                if self.rules["lane"]:
+                if self.rules["lane"] and not (is_outside and self.green_area is not None):
                     terms["lane_centre"] = -self.lane_centre_cost * min(1.0, sideways / (width / 2))
 
         if is_idling:

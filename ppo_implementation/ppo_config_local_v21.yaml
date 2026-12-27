@@ -1,0 +1,18 @@
+# Local settings for the second stage of training in steps: keep the lane, in two towns. Only the lane of the start
+# pays, until the next junction. There every way is right, and the lane after it is the next one. The rest is the same
+# as in ppo_config_local_v20.yaml. Start it from a trained network with --start-from
+base: "ppo_config_local_v20.yaml"
+
+env_config:
+  experiment:
+    change_town_seconds: 240  # simulated, 3 rounds of 400 decisions
+    hero:
+      random_start:
+        grow_episodes: 1  # difficult starts have their full size from the first episode
+        turn_starts: 0.25
+    others:
+      crash_penalty: 100.0
+      lane_centre_cost: 1.0
+      one_lane: True
+      other_lane_seconds: 10.0  # to come back from another lane of the same direction
+      other_lane_penalty: 30.0  # after that time
