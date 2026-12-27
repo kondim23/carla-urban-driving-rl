@@ -139,7 +139,7 @@ class PPOModel(TorchRLModule, InferenceOnlyAPI, ValueFunctionAPI):
         # Inputs next to the image, always in the same order
         self.extra_inputs = []
         if isinstance(self.observation_space, gym.spaces.Dict):
-            self.extra_inputs = [name for name in ("command", "light", "speed")
+            self.extra_inputs = [name for name in ("command", "light", "speed", "lane_change")
                                  if name in self.observation_space.spaces]
         conv_filters = self.model_config["conv_filters"]
         self.class_layers = self.model_config.get("class_layers", False)
@@ -177,6 +177,22 @@ class PPOModel(TorchRLModule, InferenceOnlyAPI, ValueFunctionAPI):
             if "command" not in self.extra_inputs:
                 raise ValueError("'command_layers' needs the direction as input. Set 'route: True' in the settings.")
             self.policy_net.split_output(self.observation_space["command"].shape[0])
+
+    def load_with_new_inputs(self, network):
+        """
+        The weights of a trained network that may have less inputs. The new ones have to be the last. Their weights
+        are 0, so that the outputs stay the same until the training needs them
+        """
+        if self.extra_inputs[:len(network.extra_inputs)] != network.extra_inputs:
+            raise ValueError("Other inputs: {} and {}".format(network.extra_inputs, self.extra_inputs))
+        weights = dict(network.state_dict())
+        if self.extra_inputs != network.extra_inputs:
+            for name, own in self.state_dict().items():
+                old = weights.get(name)
+                if old is not None and own.ndim == old.ndim > 1 and own.shape[1] > old.shape[1]:
+                    weights[name] = torch.zeros_like(own)
+                    weights[name][:, :old.shape[1]] = old
+        self.load_state_dict(weights)  # stops here if a part is missing
 
     def raise_randomness(self, extra_log_std):
         """Adds this number to the logarithm of the standard deviation of each action: more random actions"""

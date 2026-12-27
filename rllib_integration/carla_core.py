@@ -15,6 +15,7 @@ from rllib_integration.sensors.sensor_interface import SensorInterface
 from rllib_integration.sensors.factory import SensorFactory
 from rllib_integration.helper import join_dicts
 from rllib_integration.dynamic_weather import Weather
+from ppo_implementation.ppo_lane_starts import LaneStarts
 from ppo_implementation.ppo_turn_starts import TurnStarts
 
 IS_WINDOWS = os.name == "nt"
@@ -88,6 +89,7 @@ class CarlaCore:
         self.town_ticks = 0  # driven since the town was loaded
         self.traffic_manager = None
         self.turn_starts = None
+        self.lane_starts = None
         self.dynamic_weather = False
         self.elapsed_time = 0.0
         self.speed_factor = 1.0
@@ -215,6 +217,7 @@ class CarlaCore:
         self.map = self.world.get_map()
         self.spectator = None
         self.turn_starts = None  # of this map, see reset_hero()
+        self.lane_starts = None
 
         # Choose the weather of the simulation
 
@@ -394,6 +397,11 @@ class CarlaCore:
         if random_start.get("equal_lane_time", False):
             kind = self.choose_lane_kind()
             spawn_points.sort(key=lambda transform: self.has_no_left_lane(transform) != kind)
+            if random_start.get("lane_starts", False):
+                if self.lane_starts is None:
+                    self.lane_starts = LaneStarts(self.map)
+                starts = [self.lane_starts.choose(kind) for _ in range(10)]  # the next one if there is no space
+                spawn_points = [start for start in starts if start is not None] or spawn_points
         if random.random() < random_start.get("turn_starts", 0.0):
             if self.turn_starts is None:
                 self.turn_starts = TurnStarts(self.map)

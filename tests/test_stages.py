@@ -22,6 +22,7 @@ import numpy as np
 
 from ppo_implementation.ppo_experiment import PPOExperiment
 from ppo_implementation.ppo_green_area import GreenArea, OneLaneArea
+from ppo_implementation.ppo_lane_starts import BEFORE_END, NEAR, LaneStarts
 from ppo_implementation.ppo_local_run import get_kl_factor, start_from
 from ppo_implementation.ppo_model import PPOModel
 from ppo_implementation.ppo_route import Route
@@ -44,6 +45,7 @@ TURN_STARTS = load("ppo_config_local_v19.yaml")
 TWO_TOWNS = load("ppo_config_local_v20.yaml")
 ONE_LANE = load("ppo_config_local_v21.yaml")
 SAME_LANE = load("ppo_config_local_v22.yaml")
+BETWEEN = load("ppo_config_local_v23.yaml")
 
 
 class TestSettings(unittest.TestCase):
@@ -674,7 +676,7 @@ class TestSameLane(unittest.TestCase):
                     for x in np.arange(20, 110, 0.25):
                         moved = change is not None and x >= change
                         area.update(carla.Location(x=float(x), y=other if moved else start), np.array([1.0, 0.0]))
-                        self.assertFalse(area.must_turn)
+                        self.assertFalse(area.at_end)
                         if not 48 < x < 71:
                             self.assertEqual((area.in_other_lane, round(area.outside, 2)),
                                              (moved, 1.75 if moved else 0.0), (start, change, x))
@@ -691,12 +693,12 @@ class TestSameLane(unittest.TestCase):
             for point in (RoadPoint(50, 0), before, RoadPoint(51, 0), before, RoadPoint(60, 0), RoadPoint(72, 0)):
                 with mock.patch.object(area.map, "get_waypoint", return_value=point):
                     area.update(carla.Location(x=point.x), np.array([1.0, 0.0]))
-                self.assertEqual((area.outside, area.must_turn), (0.0, False), point.x)
+                self.assertEqual((area.outside, area.at_end), (0.0, False), point.x)
             self.assertEqual(area.lane.x, 72)
 
     def test_straight_on(self):
         steps, experiment, _ = drive(through_crossing("straight"), road=Crossing, settings=SAME_LANE, seconds=16.0, way=0)
-        self.assertFalse(experiment.is_failure() or experiment.done_must_turn)
+        self.assertFalse(experiment.is_failure() or experiment.done_at_end)
         self.assertEqual(sum(t["outside"] for t in steps), 0)
 
     def test_turn_where_the_lane_goes_straight_on(self):
@@ -704,7 +706,7 @@ class TestSameLane(unittest.TestCase):
         for turn in ("left", "right"):
             steps, experiment, _ = drive(
                 through_crossing(turn), road=Crossing, settings=SAME_LANE, seconds=16.0, way=0)
-            self.assertFalse(experiment.is_failure() or experiment.done_must_turn)
+            self.assertFalse(experiment.is_failure() or experiment.done_at_end)
             self.assertEqual(sum(t["outside"] for t in steps), 0)
             self.assertGreater(min(sum(t.values()) for t in steps[1:]), 1.9)
 
@@ -713,12 +715,131 @@ class TestSameLane(unittest.TestCase):
         for turn in ("left", "right"):
             steps, experiment, _ = drive(
                 through_crossing(turn), road=TCrossing, settings=SAME_LANE, seconds=16.0, way=0)
-            self.assertTrue(experiment.done_must_turn)
+            self.assertTrue(experiment.done_at_end)
             self.assertFalse(experiment.is_failure())
             self.assertTrue(experiment.is_truncated())
             self.assertEqual(steps[-1]["end"], 0)
             self.assertGreater(sum(steps[-1].values()), 1.9)
             self.assertLess(len(steps) * STEP, 12)
+
+
+class TestBetweenJunctions(unittest.TestCase):
+    """A drive ends without a cost at the next junction"""
+
+    @staticmethod
+    def drive(turn="straight", settings=BETWEEN, road=Crossing):
+        return drive(through_crossing(turn), road=road, settings=settings, seconds=30.0, way=0)
+
+    def test_settings(self):
+        experiment = PPOExperiment(BETWEEN["env_config"]["experiment"])
+        reward, random_start = experiment.reward_v2, experiment.config["hero"]["random_start"]
+        self.assertEqual((reward.between_junctions, reward.same_lane, reward.one_lane), (True, False, True))
+        self.assertEqual((reward.other_lane_limit, reward.other_lane_penalty, reward.crash_penalty), (60, 30, 100))
+        self.assertEqual((random_start["lane_starts"], random_start["equal_lane_time"], random_start["turn_starts"],
+                          random_start["max_side"]), (True, True, 0, 1.5))
+        self.assertFalse(PPOExperiment(ONE_LANE["env_config"]["experiment"]).reward_v2.between_junctions)
+        for change in ({"one_lane": False}, {"same_lane": True}):
+            settings = copy.deepcopy(BETWEEN["env_config"]["experiment"])
+            settings["others"].update(change)
+            with self.assertRaises(ValueError):
+                PPOExperiment(settings)
+
+    def test_ends_before_the_junction(self):
+        """At the same place for every road behind it, with the usual reward in the last step"""
+        lengths = set()
+        for road in (Crossing, TCrossing):
+            for turn in ("left", "right"):
+                steps, experiment, _ = self.drive(turn, road=road)
+                self.assertTrue(experiment.done_at_end)
+                self.assertFalse(experiment.is_failure())
+                self.assertTrue(experiment.is_truncated())
+                self.assertEqual(steps[-1]["end"], 0)
+                self.assertGreater(sum(steps[-1].values()), 1.9)
+                lengths.add(len(steps))
+        self.assertEqual(len(lengths), 1)
+
+    def test_end_from_both_lanes(self):
+        """The car is in its lane or next to it when it gets to the junction at x=50"""
+        with mock.patch.object(RoadPoint, "is_junction", property(lambda point: 50 <= point.x < 70)):
+            for start in (0.0, 3.5):
+                for side in (0.0, 1.5, 3.5 if start == 0 else -3.5):
+                    area = OneLaneArea(StraightRoad(), carla.Location(x=20, y=start), between_junctions=True)
+                    for x in np.arange(20, 60, 0.25):
+                        area.update(carla.Location(x=float(x), y=start + side), np.array([1.0, 0.0]))
+                        if area.at_end:
+                            break
+                        self.assertEqual(area.in_other_lane, abs(side) == 3.5)
+                    self.assertTrue(47.5 < x <= 50, x)
+
+    def test_direction_and_new_inputs(self):
+        for settings, expected in ((BETWEEN, True), (ONE_LANE, False)):
+            experiment = PPOExperiment(settings["env_config"]["experiment"])
+            self.assertEqual("lane_change" in experiment.get_observation_space().spaces, expected)
+        experiment = PPOExperiment(BETWEEN["env_config"]["experiment"])
+        experiment.reset()
+        experiment.last_images, experiment.current_light = np.zeros((3, 150, 150), np.int16), np.zeros(5, np.float32)
+        observation = experiment.get_observation({})[0]
+        self.assertEqual(observation["command"].tolist(), [1, 0, 0, 0])  # follow the lane
+        self.assertEqual(observation["lane_change"].tolist(), [0, 0])
+        self.assertTrue(experiment.get_observation_space().contains(observation))
+
+
+class TestNewInputs(unittest.TestCase):
+    """A trained network gets the inputs for lane changes, and drives as before"""
+
+    @staticmethod
+    def make(settings, seed):
+        torch.manual_seed(seed)
+        experiment = PPOExperiment(settings["env_config"]["experiment"])
+        model = PPOModel(observation_space=experiment.get_observation_space(),
+                         action_space=experiment.get_action_space(), model_config=settings["model"])
+        return model.eval()
+
+    def test_same_outputs(self):
+        for changes in ({}, {"extra_layer": 8, "joint_layers": [16]}):
+            settings = [copy.deepcopy(s) for s in (ONE_LANE, BETWEEN)]
+            for s in settings:
+                s["model"].update(changes)
+            old, new = self.make(settings[0], 0), self.make(settings[1], 1)
+            new.load_with_new_inputs(old)
+            generator = np.random.default_rng(0)
+            for _ in range(3):
+                obs = {"image": torch.from_numpy(generator.integers(0, 4096, (1, 4, 3, 150, 150), dtype=np.int16)),
+                       "command": torch.eye(4)[:1], "light": torch.rand(1, 5), "speed": torch.rand(1, 1)}
+                more = {**obs, "lane_change": torch.zeros(1, 2)}
+                with torch.no_grad():
+                    for name in ("policy_net", "value_net"):
+                        a, b = old.run(getattr(old, name), obs), new.run(getattr(new, name), more)
+                        self.assertTrue(torch.allclose(a, b, atol=1e-6), (name, a, b))
+                        if not changes:  # weights 0: also the same when the inputs are used
+                            c = new.run(getattr(new, name), {**obs, "lane_change": torch.ones(1, 2)})
+                            self.assertTrue(torch.allclose(a, c, atol=1e-6))
+            with self.assertRaises(ValueError):
+                old.load_with_new_inputs(new)
+
+
+class TestLaneStarts(unittest.TestCase):
+    @staticmethod
+    def get_starts(length, **options):
+        """A junction before x=0, two lanes, and a junction at x=length"""
+        patch = mock.patch.object(RoadPoint, "is_junction", property(lambda point: not 0 <= point.x < length))
+        with patch:
+            ways = [(RoadPoint(-1, lane), RoadPoint(0, lane)) for lane in (0, 1, -1)]
+            starts = LaneStarts(SimpleNamespace(get_topology=lambda: ways), **options)
+            return starts, {kind: [starts.choose(kind) for _ in range(400)] for kind in (True, False)}
+
+    def test_places(self):
+        starts, chosen = self.get_starts(100)
+        for no_left_lane, y in ((True, 0.0), (False, 3.5)):
+            self.assertEqual({round(start.location.y, 1) for start in chosen[no_left_lane]}, {y})
+            x = np.array([start.location.x for start in chosen[no_left_lane]])
+            self.assertTrue(NEAR[0] <= x.min() and x.max() <= 100 - BEFORE_END)
+            self.assertAlmostEqual((x <= NEAR[1]).mean(), 0.73, delta=0.08)
+
+    def test_short_roads_are_left_out(self):
+        starts, chosen = self.get_starts(35)
+        self.assertEqual(starts.lanes, {True: [], False: []})
+        self.assertEqual(set(chosen[True]), {None})
 
 
 if __name__ == "__main__":

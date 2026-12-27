@@ -3,6 +3,7 @@
 import os
 
 import yaml
+from gymnasium.spaces import Dict
 
 from ray.rllib.algorithms.ppo import PPOConfig
 from ray.rllib.core import COMPONENT_LEARNER, COMPONENT_LEARNER_GROUP, COMPONENT_RL_MODULE
@@ -95,6 +96,9 @@ def load_network(checkpoint, settings):
                 network.action_space.shape[0], experiment.get_action_space().shape[0]))
 
     expected = experiment.get_observation_space()
+    # A network without the inputs for lane changes also fits: they are the last ones, see ppo_model.py
+    if isinstance(expected, Dict) and "lane_change" not in getattr(network.observation_space, "spaces", {}):
+        expected = Dict({name: space for name, space in expected.spaces.items() if name != "lane_change"})
     if network.observation_space != expected:
         raise ValueError(
             "This checkpoint was trained with the input {}, but the current settings give {}. "

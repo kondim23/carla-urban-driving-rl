@@ -89,6 +89,9 @@ These settings of the v2 reward are optional:
 | `all_ways` | The reward does not depend on the route: every lane with the direction of the car and every way through a junction pays the same, and there is no cost for a missed turn |
 | `one_lane` | With `all_ways`: only the lane of the start pays, until the next junction. There every way is right, and the lane where the car comes out is the next one |
 | `same_lane` | With `one_lane`: a car that drives straight on through a junction has to stay in its lane. After a turn every lane is right. The episode ends without a cost where the lane only goes to the left or to the right |
+| `between_junctions` | With `one_lane`: the episode ends without a cost at the next junction, and the direction is always "follow the lane" |
+| `lane_change_input` | Two more inputs for the network, for lane changes to the left and to the right. They are always 0 until a later stage uses them |
+| `lane_starts` | With `equal_lane_time`: starts between two junctions, most of them shortly after one, on roads with more than one lane in the direction of the car |
 | `other_lane_seconds`, `other_lane_penalty` | Time to come back from another lane of the same direction, and the cost at the end of the episode after that |
 | `lane_centre_cost` | Cost at each step at the edge of the lane, instead of 1. With 0, every place on the side of the road of the car pays the same |
 
@@ -190,6 +193,7 @@ The settings files are in `ppo_implementation/`:
 | `ppo_config_local_v20.yaml` | Optional: driving from new weights in Town05 and Town03, which change every 800 seconds of driving. It builds on v19 |
 | `ppo_config_local_v21.yaml` | Optional: the second stage, keep the lane, from a trained network. Only one lane pays, with every way through the junctions. It builds on v20 |
 | `ppo_config_local_v22.yaml` | Optional: the second stage, keep the same lane through the junctions, from a trained network. Turns are not needed. It builds on v21 |
+| `ppo_config_local_v23.yaml` | Optional: the second stage, follow one lane between two junctions, from a trained network. It builds on v21 |
 | `ppo_config_local_v2.yaml` | The v2 reward, the route and the added inputs, with one decision every 0.05 seconds. It builds on `ppo_config_local.yaml` |
 | `ppo_config_local.yaml` | Values for one computer with a small GPU: one simulator, one town (Town05), 30 other vehicles and a learning rate of 0.00005 |
 | `ppo_config.yaml` | The settings of the thesis, with five towns and 100 vehicles. This larger setup has not been tested yet with the current versions, and Town07 needs the additional maps of CARLA |

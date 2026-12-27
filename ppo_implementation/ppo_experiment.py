@@ -14,6 +14,7 @@ from ppo_implementation.ppo_reward_v3 import RewardV3
 from ppo_implementation.ppo_route import COMMANDS
 
 
+LANE_CHANGES = ("left", "right")
 SPEED_SCALE = 40.0  # km/h that the network gets as 1
 FALLING_DEPTH = 2.0  # m below the nearest road. Not an absolute height, because some towns have hills
 GROUND = ("static.sidewalk", "static.road", "static.roadline", "static.ground", "static.terrain")
@@ -44,7 +45,7 @@ class PPOExperiment(BaseExperiment):
         options = {name: self.config["others"][name]
                    for name in ("change_lanes", "crash_penalty", "idle_cost", "driving_bonus",
                                 "lane_centre_cost", "all_ways", "one_lane", "other_lane_seconds", "other_lane_penalty",
-                                "same_lane")
+                                "same_lane", "between_junctions")
                    if name in self.config["others"]}
         if options and reward != "v2":
             raise ValueError("Only the v2 reward has these settings: {}".format(sorted(options)))
@@ -56,6 +57,8 @@ class PPOExperiment(BaseExperiment):
             raise ValueError("'one_lane' needs 'all_ways'")
         if options.get("same_lane") and not options.get("one_lane"):
             raise ValueError("'same_lane' needs 'one_lane'")
+        if options.get("between_junctions") and (not options.get("one_lane") or options.get("same_lane")):
+            raise ValueError("'between_junctions' needs 'one_lane', without 'same_lane'")
         self.reward_v2 = None  # the v2 or the v3 reward, which have the same functions
         if reward == "v2":
             self.reward_v2 = RewardV2(
@@ -88,6 +91,9 @@ class PPOExperiment(BaseExperiment):
         self.use_light = self.config["others"].get("light_input", False)
         if self.use_light and not self.use_route:
             raise ValueError("The traffic light input needs a route")
+        self.use_lane_change = self.config["others"].get("lane_change_input", False)
+        if self.use_lane_change and not self.use_route:
+            raise ValueError("The lane change input needs a route")
         self.reward_scale = self.config["others"].get("reward_scale", 1.0)
 
     def update(self, core):
@@ -132,7 +138,7 @@ class PPOExperiment(BaseExperiment):
         self.done_time_episode = False
         self.done_off_road = False
         self.done_red_light = False
-        self.done_must_turn = False
+        self.done_at_end = False
         self.reward_terms = {}
         self.decision_terms = {}  # sums of all ticks of the last decision
         self.decision_speeds = []  # km/h, one value per tick of the last decision
@@ -175,6 +181,8 @@ class PPOExperiment(BaseExperiment):
             spaces["light"] = Box(0.0, 1.0, (len(LIGHTS) + 1,), np.float32)
         if self.use_speed:
             spaces["speed"] = Box(0.0, np.inf, (1,), np.float32)
+        if self.use_lane_change:
+            spaces["lane_change"] = Box(0.0, 1.0, (len(LANE_CHANGES),), np.float32)
         return Dict(spaces) if len(spaces) > 1 else image_space
 
     def get_actions(self):
@@ -222,11 +230,16 @@ class PPOExperiment(BaseExperiment):
 
         observation = {"image": images}
         if self.use_route:
-            observation["command"] = self.reward_v2.route.get_command_vector()
+            if self.reward_v2.between_junctions:
+                observation["command"] = np.array([name == "follow" for name in COMMANDS], dtype=np.float32)
+            else:
+                observation["command"] = self.reward_v2.route.get_command_vector()
         if self.use_light:
             observation["light"] = self.current_light
         if self.use_speed:
             observation["speed"] = np.array([self.current_speed / SPEED_SCALE], dtype=np.float32)
+        if self.use_lane_change:  # for a later stage. No lane change is asked for yet
+            observation["lane_change"] = np.zeros(len(LANE_CHANGES), dtype=np.float32)
         return (observation if len(observation) > 1 else images), {}
 
     def get_speed(self, hero):
@@ -250,12 +263,12 @@ class PPOExperiment(BaseExperiment):
 
         if self.reward_v2 is not None:
             self.done_off_road = self.reward_v2.is_off_road(core)
-            self.done_must_turn = self.reward_v2.must_turn()
+            self.done_at_end = self.reward_v2.is_at_end()
         if self.red_light_ends:
             self.done_red_light = self.reward_v2.crossed_red
 
         #done if car is idle, collided, fell through graphics, reached max episode time or, except with the thesis reward, left the road
-        return self.is_failure() or self.done_time_episode or self.done_must_turn
+        return self.is_failure() or self.done_time_episode or self.done_at_end
 
     def is_failure(self):
         return (self.done_time_idle or self.done_falling or self.done_off_road or self.done_red_light
@@ -264,10 +277,10 @@ class PPOExperiment(BaseExperiment):
     def is_truncated(self):
         """
         With the v2 and v3 rewards, reaching the time limit is not an ending that the agent caused, and with
-        'same_lane' neither is a place where the car has to turn. The reward after it still counts for the training
+        'same_lane' or 'between_junctions' neither is the place where the drive is over. The reward after it still counts for the training
         """
         return (self.reward_v2 is not None and self.reward_v2.rules["endings"]
-                and (self.done_time_episode or self.done_must_turn) and not self.is_failure())
+                and (self.done_time_episode or self.done_at_end) and not self.is_failure())
 
     def compute_reward_v2(self, core):
         self.last_velocity = self.get_speed(core.hero)
@@ -279,7 +292,7 @@ class PPOExperiment(BaseExperiment):
         self.last_heading_deviation = 0 if angle is None else abs(angle)
 
         for name in ("collision", "done_off_road", "done_time_idle", "done_falling", "done_red_light",
-                     "done_time_episode", "done_must_turn"):
+                     "done_time_episode", "done_at_end"):
             if getattr(self, name):
                 print("Episode end: " + name)
         return self.reward_scale * sum(self.reward_terms.values())

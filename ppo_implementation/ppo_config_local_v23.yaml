@@ -1,0 +1,17 @@
+# Local settings for the second stage of training in steps: follow one lane between two junctions, in two towns. Most
+# drives start shortly after a junction, and all end without a cost at the next one. The two inputs for lane changes
+# are for a later stage and always 0 here. The rest is the same as in ppo_config_local_v21.yaml. Start it from a
+# trained network with --start-from
+base: "ppo_config_local_v21.yaml"
+
+env_config:
+  experiment:
+    hero:
+      random_start:
+        turn_starts: 0.0
+        lane_starts: True  # between two junctions, on roads with more than one lane in the direction of the car
+    others:
+      between_junctions: True
+      lane_change_input: True
+      print_route: False
+      other_lane_seconds: 3.0  # these drives are short

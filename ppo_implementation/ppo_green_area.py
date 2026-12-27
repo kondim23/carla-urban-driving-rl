@@ -41,6 +41,7 @@ class GreenArea:
         self.direction = None  # of the lane, or of the way through the junction that fits the heading best
         self.side, self.width = 0.0, 1.0  # m from the lane centre, and width of the lane. Here every place is the same
         self.in_other_lane = False
+        self.at_end = False
         start = map_.get_waypoint(location, lane_type=carla.LaneType.Driving)
         self.add(start, 0)
         while start.is_junction and start.previous(1.0):  # from the road before it, to know every way
@@ -145,13 +146,16 @@ class OneLaneArea(GreenArea):
     way is right, and after it the lane where the car comes out is the next one.
 
     With 'same_lane', a car that drives straight on has to come out in the lane that its lane leads to. After a turn
-    every lane is still right. 'must_turn' tells that the car has reached a junction where its lane only goes to the left or to the right.
+    every lane is still right. 'at_end' tells that the car has reached a junction where its lane only goes to the
+    left or to the right.
+
+    With 'between_junctions', its lane never changes, and 'at_end' tells that it has reached the next junction.
     """
 
-    def __init__(self, map_, location, same_lane=False):
+    def __init__(self, map_, location, same_lane=False, between_junctions=False):
         super().__init__(map_, location)
         self.same_lane = same_lane
-        self.must_turn = False
+        self.between_junctions = between_junctions
         self.next_lanes = []  # first points of the lanes after this junction
         self.road_before = None  # the road that led to this junction
         self.yaw_before = 0.0  # degrees
@@ -163,12 +167,14 @@ class OneLaneArea(GreenArea):
         self.side, self.width, self.in_other_lane = 0.0, 1.0, False
         position = flat(location)
         nearest = self.map.get_waypoint(location, lane_type=carla.LaneType.Driving)
-        if nearest is None or nearest.is_junction:
+        if self.between_junctions and self.lane is not None:
+            self.at_end = self.at_end or self.is_lane_over(position)
+        elif nearest is None or nearest.is_junction:
             if self.same_lane and self.lane is not None:
                 self.road_before = self.lane.road_id
                 self.yaw_before = self.lane.transform.rotation.yaw
                 self.next_lanes = self.get_lanes_straight_on(self.lane)
-                self.must_turn = not self.next_lanes
+                self.at_end = not self.next_lanes
             self.lane = None
             return
         if self.lane is None and self.next_lanes:
@@ -195,6 +201,10 @@ class OneLaneArea(GreenArea):
     @staticmethod
     def get_distance(waypoint, position):
         return float(np.linalg.norm(flat(waypoint.transform.location) - position))
+
+    def is_lane_over(self, position):
+        """Whether the car is next to the last point of its lane before a junction, or has passed it"""
+        return self.follow_lane(position) and all(lane.is_junction for lane in self.lane.next(1.0))
 
     def has_turned(self, lane, heading):
         """Whether both the car and the lane next to it have gone to the same side since the road before the junction"""

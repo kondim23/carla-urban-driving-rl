@@ -57,7 +57,7 @@ def start_from(algorithm, network, kl_factor, extra_log_std=0.0):
     """
     learner = algorithm.learner_group._learner
     module = learner.module[DEFAULT_POLICY_ID].unwrapped()
-    module.load_state_dict(network.state_dict())  # stops here if a part is missing
+    module.load_with_new_inputs(network)
     module.raise_randomness(extra_log_std)
     learner.curr_kl_coeffs_per_module[DEFAULT_POLICY_ID].data.fill_(kl_factor)
     algorithm.env_runner_group.sync_weights(from_worker_or_learner_group=algorithm.learner_group, inference_only=True)
