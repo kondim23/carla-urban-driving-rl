@@ -30,6 +30,9 @@ I wrote the first version for [my thesis](thesis/End-To-End%20On-Policy%20Reinfo
 - **One pedal.** A single value goes from full brake to full throttle.
 - **One decision every 0.2 seconds.** The car holds the steering and the pedal in between, and the cameras draw only the images that the network uses.
 - **Difficult starts and recovery.** About half of the episodes start beside the lane and turned away from it, so that the car can learn to return.
+- **Training in stages.** The car first learns to drive in any lane, then to follow one lane, and then to change the lane on a signal. Each stage starts from the network of an earlier one.
+- **Lane changes on a signal.** The network gets a signal for left or right between two junctions. In the training starts, the two sides take turns.
+- **One last layer for each task.** Five last layers with an optional hidden part share the image layers: follow or straight, left, right, change left and change right. Single layers can learn while the others are locked.
 - **A training loop for one computer.** It works with 16 GB of RAM and 6 GB of graphics memory, stops cleanly with Ctrl+C and continues from the newest save.
 - **Tests without the simulator.** They check the reward, the route, the images, the network inputs, the length of a decision and the choice of the newest save.
 
@@ -90,10 +93,11 @@ These settings of the v2 reward are optional:
 | `one_lane` | With `all_ways`: only the lane of the start pays, until the next junction. There every way is right, and the lane where the car comes out is the next one |
 | `same_lane` | With `one_lane`: a car that drives straight on through a junction has to stay in its lane. After a turn every lane is right. The episode ends without a cost where the lane only goes to the left or to the right |
 | `between_junctions` | With `one_lane`: the episode ends without a cost at the next junction, and the direction is always "follow the lane" |
-| `lane_change_input` | Two more inputs for the network, for lane changes to the left and to the right. They are always 0 until a later stage uses them |
+| `lane_change_input` | Two more inputs for the network, for lane changes to the left and to the right. They are always 0 without `lane_change_share` |
 | `lane_starts` | With `equal_lane_time`: starts between two junctions, most of them shortly after one, on roads with more than one lane in the direction of the car |
 | `wide_road_starts` | With `lane_starts`: share of the starts on roads with at least three lanes in the direction of the car, in towns that have them |
 | `edge_starts` | With `lane_starts`: share of the drives that start near the line, on the side of another lane, turned a little to the centre and already moving |
+| `lane_change_share` | With `between_junctions` and `lane_change_input`: share of the drives with enough room that get a signal for a lane change. The lane on that side becomes the lane of the car, and for 5 seconds the old one pays too |
 | `signal_starts` | With `lane_starts` and `lane_change_share`: share of the drives that start in the middle of a lane change, with the signal on. They start nearer to the old lane when the car finishes most of them |
 | `always_signal` | With `signal_starts`: every other drive also gets a signal, left and right in turns, on roads with enough room |
 | `signal_starts_from` | With `signal_starts`: how near to the old lane these starts begin at first, in meters (default: 1.5) |
@@ -102,9 +106,6 @@ These settings of the v2 reward are optional:
 | `signal_off_at_line` | With `lane_change_share`: the network sees the signal only until the centre of the car is in the new lane. Then the layer that follows the lane drives |
 | `new_lane_after_line` | With `lane_change_share`: the old lane stops paying as soon as the centre of the car is in the new lane, also when the car comes back |
 | `change_heading` | With `lane_change_share`: from the signal until the centre of the car is in the new lane, the best heading is a lean to this lane. `cost`: for 180 degrees at each step, `look_ahead`: distance in meters of the point to drive to, `max_angle`: the largest lean in degrees |
-| `train_only_signals` | With `signal_layers`: only the two last layers for a lane change learn to drive. The value network learns everything |
-| `train_only_follow` | With `signal_layers`: only the last layer that follows the lane learns to drive. The value network learns everything |
-| `signal_hidden_size` | With `signal_layers`: each last layer also has a hidden part of this size next to it, which adds 0 at the start |
 | `other_lane_seconds`, `other_lane_penalty` | Time to come back from another lane of the same direction, and the cost at the end of the episode after that |
 | `lane_centre_cost` | Cost at each step at the edge of the lane, instead of 1. With 0, every place on the side of the road of the car pays the same |
 
@@ -131,8 +132,30 @@ The table above is the v2 reward. The settings `ppo_config_local_v4.yaml`, `v5` 
 ### Network and training
 
 - **Network:** seven convolution layers with about 2 million weights. One network chooses the action, and a second one with the same layers estimates the value of the situation. The next direction, the traffic light and the speed join the image features before the output layer. Optional layers can process these values first and combine them with the image features (`extra_layer` and `joint_layers` in the settings). `extra_scale` multiplies them, so that the network learns faster from them. With `command_layers: True`, each direction (follow, left, right, straight) has its own last layer, and the direction chooses the one that drives.
+- **Optional last layers:** `signal_layers` gives both networks five last layers. The signal for a lane change, or else the next direction, chooses the one that drives.
 - **Training:** PPO, with an update after every 400 decisions, which are 80 seconds of driving.
 - **Efficiency:** the images are stored only once, with 2 bytes for each square of 2 × 2 pixels, and the first layer of both networks is calculated together. On a GTX 1060, a round of driving and learning takes about 40 seconds.
+
+### Training in stages
+
+| Stage | The car learns to | Settings | State |
+|---|---|---|---|
+| 1 | Drive in any lane, without other vehicles | `v18` | Trained |
+| 2 | Follow one lane between two junctions | `v25` | Trained. This is the current network for following a lane |
+| 3 | Change to the next lane on a signal | `v26` to `v34` | In progress. There is no finished network yet, and `v34` has not been trained |
+| 4 | Turn at junctions from the right lane | | Planned |
+
+The first three stages use green traffic lights and no other vehicles. A stage starts with `--start-from` and the checkpoint of an earlier one.
+
+These settings in the `model` part of a settings file are optional:
+
+| Setting | Effect |
+|---|---|
+| `mirror_loss` | Weight of a rule for mirrored pictures: the car should steer the same to the other side |
+| `signal_layers` | Five last layers: follow or straight, left, right, change left and change right. They start as copies of the last layer of the loaded network |
+| `train_only_signals` | With `signal_layers`: only the two last layers for a lane change learn to drive. The value network learns everything |
+| `train_only_follow` | With `signal_layers`: only the last layer that follows the lane learns to drive. The value network learns everything |
+| `signal_hidden_size` | With `signal_layers`: each last layer also has a hidden part of this size next to it, which adds 0 at the start |
 
 ## Goals
 
