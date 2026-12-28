@@ -45,7 +45,8 @@ class PPOExperiment(BaseExperiment):
         options = {name: self.config["others"][name]
                    for name in ("change_lanes", "crash_penalty", "idle_cost", "driving_bonus",
                                 "lane_centre_cost", "all_ways", "one_lane", "other_lane_seconds", "other_lane_penalty",
-                                "same_lane", "between_junctions", "lane_change_share", "seconds_after_change")
+                                "same_lane", "between_junctions", "lane_change_share", "seconds_after_change",
+                                "signal_off_at_line")
                    if name in self.config["others"]}
         if options and reward != "v2":
             raise ValueError("Only the v2 reward has these settings: {}".format(sorted(options)))
@@ -62,8 +63,9 @@ class PPOExperiment(BaseExperiment):
         if options.get("lane_change_share") and not (
                 options.get("between_junctions") and self.config["others"].get("lane_change_input")):
             raise ValueError("'lane_change_share' needs 'between_junctions' and 'lane_change_input'")
-        if "seconds_after_change" in options and not options.get("lane_change_share"):
-            raise ValueError("'seconds_after_change' needs 'lane_change_share'")
+        for name in ("seconds_after_change", "signal_off_at_line"):
+            if name in options and not options.get("lane_change_share"):
+                raise ValueError("'{}' needs 'lane_change_share'".format(name))
         self.reward_v2 = None  # the v2 or the v3 reward, which have the same functions
         if reward == "v2":
             self.reward_v2 = RewardV2(

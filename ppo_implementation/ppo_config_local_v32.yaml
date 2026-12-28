@@ -1,0 +1,15 @@
+# Local settings for the third stage, where the network sees the signal for a lane change only until the centre of the car
+# is in the new lane. From there, the locked last layer that follows the lane drives. So the two layers for a lane change
+# only learn to leave the lane, in a way that the other one can continue. They have a hidden part of 128 numbers. The easier
+# starts are nearer to the old lane, because the signal has to be on. The rest is the same as in ppo_config_local_v30.yaml.
+# Start it from a network that was trained with ppo_config_local_v31.yaml, with --start-from
+base: "ppo_config_local_v30.yaml"
+
+env_config:
+  experiment:
+    hero:
+      random_start:
+        signal_starts_from: 1.0
+        signal_starts_to: 1.5  # m towards the new lane, whose line is at 1.75 m
+    others:
+      signal_off_at_line: True

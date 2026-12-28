@@ -15,7 +15,7 @@ from rllib_integration.sensors.sensor_interface import SensorInterface
 from rllib_integration.sensors.factory import SensorFactory
 from rllib_integration.helper import join_dicts
 from rllib_integration.dynamic_weather import Weather
-from ppo_implementation.ppo_lane_change import FIRST_NEAREST_START, FIRST_SIGNAL, ROOM, SignalStarts
+from ppo_implementation.ppo_lane_change import FARTHEST_START, FIRST_NEAREST_START, FIRST_SIGNAL, ROOM, SignalStarts
 from ppo_implementation.ppo_lane_starts import EDGE_SPEED, LaneStarts
 from ppo_implementation.ppo_turn_starts import TurnStarts
 
@@ -208,7 +208,9 @@ class CarlaCore:
         """Initialize the hero and sensors"""
         if self.signal_starts is None:  # it stays the same in the next town
             random_start = experiment_config["hero"].get("random_start") or {}
-            self.signal_starts = SignalStarts(random_start.get("signal_starts_from", FIRST_NEAREST_START))
+            self.signal_starts = SignalStarts(
+                random_start.get("signal_starts_from", FIRST_NEAREST_START),
+                random_start.get("signal_starts_to", FARTHEST_START))
 
         # Loading a town is slow, so it is skipped when the server has just opened the right one
         self.experiment_config = experiment_config

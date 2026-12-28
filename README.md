@@ -97,7 +97,9 @@ These settings of the v2 reward are optional:
 | `signal_starts` | With `lane_starts` and `lane_change_share`: share of the drives that start in the middle of a lane change, with the signal on. They start nearer to the old lane when the car finishes most of them |
 | `always_signal` | With `signal_starts`: every other drive also gets a signal, left and right in turns, on roads with enough room |
 | `signal_starts_from` | With `signal_starts`: how near to the old lane these starts begin at first, in meters (default: 1.5) |
+| `signal_starts_to` | With `signal_starts`: how far towards the new lane these starts can be, in meters (default: 3) |
 | `seconds_after_change` | With `lane_change_share`: the drive ends this long after a finished lane change |
+| `signal_off_at_line` | With `lane_change_share`: the network sees the signal only until the centre of the car is in the new lane. Then the layer that follows the lane drives |
 | `train_only_signals` | With `signal_layers`: only the two last layers for a lane change learn to drive. The value network learns everything |
 | `train_only_follow` | With `signal_layers`: only the last layer that follows the lane learns to drive. The value network learns everything |
 | `signal_hidden_size` | With `signal_layers`: each last layer also has a hidden part of this size next to it, which adds 0 at the start |
@@ -211,6 +213,7 @@ The settings files are in `ppo_implementation/`:
 | `ppo_config_local_v29.yaml` | Optional: the third stage where only the two layers for a lane change learn to drive. It builds on v28 |
 | `ppo_config_local_v30.yaml` | Optional: the third stage where each last layer has a hidden part of 128 numbers. It builds on v29 |
 | `ppo_config_local_v31.yaml` | Optional: the second stage with starts near the line, where only the layer that follows the lane learns to drive. It builds on v25 |
+| `ppo_config_local_v32.yaml` | Optional: the third stage where the signal goes off at the line of the new lane. It builds on v30 |
 | `ppo_config_local_v2.yaml` | The v2 reward, the route and the added inputs, with one decision every 0.05 seconds. It builds on `ppo_config_local.yaml` |
 | `ppo_config_local.yaml` | Values for one computer with a small GPU: one simulator, one town (Town05), 30 other vehicles and a learning rate of 0.00005 |
 | `ppo_config.yaml` | The settings of the thesis, with five towns and 100 vehicles. This larger setup has not been tested yet with the current versions, and Town07 needs the additional maps of CARLA |

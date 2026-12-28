@@ -57,6 +57,7 @@ SIGNAL_STARTS = load("ppo_config_local_v28.yaml")
 ONLY_SIGNALS = load("ppo_config_local_v29.yaml")
 DEEP_LAYERS = load("ppo_config_local_v30.yaml")
 EDGE_STARTS = load("ppo_config_local_v31.yaml")
+OFF_AT_LINE = load("ppo_config_local_v32.yaml")
 
 
 class TestSettings(unittest.TestCase):
@@ -1240,6 +1241,53 @@ class TestEdgeStarts(unittest.TestCase):
                          {"policy_net.outputs.0.{}{}".format(layer, part)
                           for layer in ("", "hidden.", "hidden_output.") for part in ("weight", "bias")})
         self.assertIn("value_net.features.1.weight", changed)
+
+
+class TestSignalOffAtLine(unittest.TestCase):
+    """The network sees the signal only until the centre of the car is in the new lane"""
+
+    def test_settings(self):
+        self.assertEqual([OFF_AT_LINE[k] for k in ("model", "training")], [DEEP_LAYERS[k] for k in ("model", "training")])
+        start = [s["env_config"]["experiment"]["hero"]["random_start"] for s in (OFF_AT_LINE, DEEP_LAYERS)]
+        self.assertEqual(start[0], {**start[1], "signal_starts_from": 1.0, "signal_starts_to": 1.5})
+        reward = [vars(PPOExperiment(s["env_config"]["experiment"]).reward_v2) for s in (OFF_AT_LINE, DEEP_LAYERS)]
+        self.assertEqual(reward[0], {**reward[1], "signal_off_at_line": True})
+        settings = copy.deepcopy(EDGE_STARTS)
+        settings["env_config"]["experiment"]["others"]["signal_off_at_line"] = True
+        with self.assertRaises(ValueError):
+            PPOExperiment(settings["env_config"]["experiment"])
+
+    def test_starts_before_the_line(self):
+        starts = SignalStarts(1.0, 1.5)
+        start = carla.Transform(carla.Location(x=5, y=0), carla.Rotation(yaw=0))
+        distance = [starts.get_start(start, "right").location.y for _ in range(200)]
+        self.assertTrue(1.0 <= min(distance) < 1.1 and 1.4 < max(distance) <= 1.501)
+
+    def test_signal(self):
+        """It goes off at the line and stays off, also when the car comes back. The reward does not change"""
+        for side, start, sign in (("right", 0.0, 1), ("left", 3.5, -1)):
+            with mock.patch.object(RoadPoint, "is_junction", property(lambda point: not 0 <= point.x < 100)):
+                areas = [LaneChangeArea(StraightRoad(), carla.Location(x=5, y=start), share=1.0, side=side, off_at_line=off)
+                         for off in (True, False)]
+                seen = []
+                for i, moved in enumerate([0, 1, 1.7, 1.8, 1.7, 1, 2, 3.5]):
+                    for area in areas:
+                        area.update(carla.Location(x=5.0 + i, y=start + sign * moved), np.array([1.0, 0.0]))
+                    seen.append([float(area.get_vector().sum()) for area in areas])
+                    self.assertEqual(*[(a.side, a.outside, a.width, a.signal, a.near_steps) for a in areas])
+                self.assertEqual([on for on, _ in seen], [1, 1, 1, 0, 0, 0, 0, 0])
+                self.assertEqual({on for _, on in seen}, {1})
+                self.assertEqual(areas[0].asked, side)
+
+    def test_start_network(self):
+        """From a network of the second part of stage 2: the changed layer follows the lane, the others are the old ones"""
+        old, new = TestNewInputs.make(EDGE_STARTS, 0), TestNewInputs.make(OFF_AT_LINE, 1)
+        with torch.no_grad():
+            old.policy_net.outputs[0].hidden_output.weight.normal_()
+        new.load_with_new_inputs(old)
+        self.assertTrue(all(torch.equal(a, b) for a, b in zip(old.state_dict().values(), new.state_dict().values())))
+        learning = {name.split(".")[1] for name, weights in new.policy_net.named_parameters() if weights.requires_grad}
+        self.assertEqual(learning, {"3", "4"})
 
 
 class TestDeepLayers(unittest.TestCase):

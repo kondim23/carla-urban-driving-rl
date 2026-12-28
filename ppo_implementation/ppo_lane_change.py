@@ -37,8 +37,9 @@ class SignalStarts:
     0 m. So it learns a lane change from its end to its start.
     """
 
-    def __init__(self, nearest=FIRST_NEAREST_START):
+    def __init__(self, nearest=FIRST_NEAREST_START, farthest=FARTHEST_START):
         self.nearest = nearest
+        self.farthest = farthest
         self.results = deque(maxlen=STARTS_TO_WIDEN)
         self.last_side = random.choice(SIDES)
         self.clear()
@@ -82,7 +83,7 @@ class SignalStarts:
 
     def get_start(self, start, side, distance=None):
         """The start point, moved towards the new lane and turned a little"""
-        distance = random.uniform(self.nearest, FARTHEST_START) if distance is None else distance
+        distance = random.uniform(self.nearest, self.farthest) if distance is None else distance
         right = start.get_right_vector()
         sideways = distance if side == "right" else -distance
         return carla.Transform(
@@ -91,10 +92,12 @@ class SignalStarts:
 
 
 class LaneChangeArea(OneLaneArea):
-    def __init__(self, map_, location, share=2 / 3, side=None, later_side=None, steps_after=None):
+    def __init__(self, map_, location, share=2 / 3, side=None, later_side=None, steps_after=None,
+                 off_at_line=False):
         """
         'side': the signal is on from the start, see SignalStarts. 'later_side': the signal comes for sure, to this
-        side, if there is enough room. 'steps_after': the drive ends this many steps after a finished lane change
+        side, if there is enough room. 'steps_after': the drive ends this many steps after a finished lane change.
+        'off_at_line': the network sees the signal only until the centre of the car is in the new lane
         """
         super().__init__(map_, location, between_junctions=True)
         self.signal = None  # one of SIDES
@@ -105,6 +108,8 @@ class LaneChangeArea(OneLaneArea):
         self.from_start = side is not None
         self.changed = False  # whether the car has finished a lane change
         self.steps_left = steps_after
+        self.off_at_line = off_at_line
+        self.crossed = False  # whether the centre of the car has been in the new lane
         self.driven = 0.0  # m
         self.plan = None  # side and distance (m) of the signal
         if side is not None:
@@ -151,6 +156,7 @@ class LaneChangeArea(OneLaneArea):
         if self.signal is None:
             return
         self.signal_steps += 1
+        self.crossed = self.crossed or self.side <= self.lane.lane_width / 2
         if self.signal_steps > BOTH_LANES_STEPS:
             self.old_lane = None
         self.near_steps = self.near_steps + 1 if self.side <= NEAR_CENTRE else 0
@@ -172,4 +178,5 @@ class LaneChangeArea(OneLaneArea):
         self.width = 3 * self.lane.lane_width  # the cost is highest at the far edge of the old lane
 
     def get_vector(self):
-        return np.array([self.signal == side for side in SIDES], dtype=np.float32)
+        hidden = self.off_at_line and self.crossed
+        return np.array([self.signal == side and not hidden for side in SIDES], dtype=np.float32)
