@@ -1,0 +1,8 @@
+# Local settings for the third stage of training in steps, with five last layers: follow or straight, left, right,
+# change left and change right. They start as copies of the last layer of the trained network. The layers for left and
+# right are for a later stage. The rest is the same as in ppo_config_local_v26.yaml. Start it from a network of the
+# second stage with --start-from
+base: "ppo_config_local_v26.yaml"
+
+model:
+  signal_layers: True

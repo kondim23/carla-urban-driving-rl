@@ -51,6 +51,7 @@ BETWEEN = load("ppo_config_local_v23.yaml")
 MIRROR = load("ppo_config_local_v24.yaml")
 WIDE_ROADS = load("ppo_config_local_v25.yaml")
 LANE_CHANGE = load("ppo_config_local_v26.yaml")
+SIGNAL_LAYERS = load("ppo_config_local_v27.yaml")
 
 
 class TestSettings(unittest.TestCase):
@@ -959,6 +960,89 @@ class TestLaneChange(unittest.TestCase):
         observation = experiment.get_observation({})[0]
         self.assertEqual(observation["lane_change"].tolist(), [0, 1])
         self.assertTrue(experiment.get_observation_space().contains(observation))
+
+
+class TestSignalLayers(unittest.TestCase):
+    """Five last layers: follow or straight, left, right, and one for each signal for a lane change"""
+
+    CASES = {0: ([1, 0, 0, 0], [0, 0]), 1: ([0, 1, 0, 0], [0, 0]), 2: ([0, 0, 1, 0], [0, 0]),
+             3: ([1, 0, 0, 0], [1, 0]), 4: ([1, 0, 0, 0], [0, 1])}  # the layer for each direction and signal
+
+    @staticmethod
+    def get_obs(command, signal, count=2):
+        torch.manual_seed(5)
+        return {"image": torch.randint(0, 4096, (count, 4, 3, 150, 150), dtype=torch.int16),
+                "command": torch.tensor([command] * count, dtype=torch.float32), "light": torch.rand(count, 5),
+                "speed": torch.rand(count, 1), "lane_change": torch.tensor([signal] * count, dtype=torch.float32)}
+
+    def test_settings(self):
+        self.assertTrue(SIGNAL_LAYERS["model"]["signal_layers"])
+        self.assertNotIn("signal_layers", LANE_CHANGE["model"])
+        self.assertEqual(SIGNAL_LAYERS["env_config"], LANE_CHANGE["env_config"])
+        settings = copy.deepcopy(ONE_LANE)
+        settings["model"]["signal_layers"] = True
+        with self.assertRaises(ValueError):
+            TestNewInputs.make(settings, 0)
+
+    def test_starts_like_the_trained_network(self):
+        """In every layer, from a network with and without the inputs for the signals"""
+        for settings in (BETWEEN, ONE_LANE):
+            old, new = TestNewInputs.make(settings, 0), TestNewInputs.make(SIGNAL_LAYERS, 1)
+            with torch.no_grad():
+                if settings is BETWEEN:  # the second stage does not train the weights of the signals
+                    for name in ("policy_net", "value_net"):
+                        getattr(old, name).output.weight[:, -2:] = 0
+                new.load_with_new_inputs(old)
+                for case in self.CASES.values():
+                    obs, same = self.get_obs(*case), self.get_obs(*case)
+                    if settings is ONE_LANE:
+                        del same["lane_change"]
+                    for name in ("policy_net", "value_net"):
+                        a, b = old.run(getattr(old, name), same), new.run(getattr(new, name), obs)
+                        self.assertTrue(torch.allclose(a, b, atol=1e-5), (name, case))
+            again = TestNewInputs.make(SIGNAL_LAYERS, 2)
+            again.load_with_new_inputs(new)
+            self.assertTrue(all(torch.equal(a, b) for a, b in zip(new.state_dict().values(), again.state_dict().values())))
+
+    def test_layers(self):
+        """The direction or the signal chooses the layer, and no step of the optimiser changes the unused ones"""
+        for name in ("policy_net", "value_net"):
+            model = TestNewInputs.make(SIGNAL_LAYERS, 0)
+            network = getattr(model, name)
+            optimiser = torch.optim.Adam(network.parameters(), lr=0.01)
+            for used in ([0], [3, 4], [1], [2]):
+                before = [layer.weight.detach().clone() for layer in network.outputs]
+                optimiser = torch.optim.Adam(network.parameters(), lr=0.01)
+                for number in used + used:
+                    optimiser.zero_grad()
+                    model.run(network, self.get_obs(*self.CASES[number])).square().sum().backward()
+                    optimiser.step()
+                changed = [i for i, layer in enumerate(network.outputs) if not torch.equal(layer.weight, before[i])]
+                self.assertEqual(changed, used)
+        with torch.no_grad():
+            straight = model.run(network, self.get_obs([0, 0, 0, 1], [0, 0]))
+            network.outputs[0].bias += 1
+            self.assertTrue(torch.allclose(model.run(network, self.get_obs([0, 0, 0, 1], [0, 0])), straight + 1))
+
+    def test_different_steering_in_different_places(self):
+        """The difference that a signal makes depends on the pictures"""
+        model = TestNewInputs.make(SIGNAL_LAYERS, 0)
+        with torch.no_grad():
+            model.policy_net.outputs[3].weight.normal_(std=0.1)
+            change = (model.run(model.policy_net, self.get_obs([1, 0, 0, 0], [1, 0], 4))
+                      - model.run(model.policy_net, self.get_obs([1, 0, 0, 0], [0, 0], 4)))[:, 1]
+        self.assertGreater(float(change.std()), 1e-4)
+
+    def test_training_and_randomness(self):
+        model = TestNewInputs.make(SIGNAL_LAYERS, 0)
+        obs = self.get_obs([1, 0, 0, 0], [0, 1])
+        with torch.no_grad():
+            before = model._forward({"obs": obs})["action_dist_inputs"]
+            trained = model._forward_train({"obs": obs})["action_dist_inputs"]
+            model.raise_randomness(0.5)
+            after = model._forward({"obs": obs})["action_dist_inputs"]
+        self.assertTrue(torch.allclose(before, trained, atol=1e-5))
+        self.assertTrue(torch.allclose(after - before, torch.tensor([[0, 0, 0.5, 0.5]]), atol=1e-5))
 
 
 class TestMirror(unittest.TestCase):

@@ -66,13 +66,18 @@ def dense(in_size, out_size):
     return [layer, nn.LayerNorm(out_size), nn.ReLU()]
 
 
+ALL_LAYERS = ("follow or straight", "left", "right", "change left", "change right")
+LAYER_OF_COMMAND = [{"follow": 0, "straight": 0, "left": 1, "right": 2}[name] for name in COMMANDS]
+
+
 class CommandNetwork(nn.Module):
     """
     The same network, but it also gets other numbers: direction, traffic light, speed. By default they
     go straight into the last layer. With 'joint_layers', they have a layer of their own ('extra_layer'),
     and more layers combine them with the images before the last one. 'extra_scale' multiplies these numbers.
     Their start weights are divided by it, so that the network starts with the same outputs, but learns
-    faster from them. After 'split_output', each direction has its own last layer.
+    faster from them. After 'split_output', each direction has its own last layer. After 'split_all', the
+    signals for a lane change also have their own ones, see ALL_LAYERS.
     """
 
     def __init__(self, obs_shape, conv_filters, num_extra, num_outputs, extra_layer=None, joint_layers=(),
@@ -84,6 +89,7 @@ class CommandNetwork(nn.Module):
         self.extra, self.joint = None, None
         self.extra_scale = extra_scale
         self.num_commands = 0
+        self.has_all_layers = False
         inputs = num_extra
         if extra_layer:
             self.extra = nn.Sequential(*dense(num_extra, extra_layer))
@@ -111,6 +117,17 @@ class CommandNetwork(nn.Module):
         self.outputs = nn.ModuleList(copy.deepcopy(self.output) for _ in range(num_commands))
         del self.output
 
+    def split_all(self):
+        """
+        The last layers of ALL_LAYERS, which start as copies of the present one. The directions have to be the first
+        of the other numbers, and the two signals the last
+        """
+        if self.num_commands:
+            raise ValueError("The last layer is already split by direction")
+        self.has_all_layers = True
+        self.outputs = nn.ModuleList(copy.deepcopy(self.output) for _ in ALL_LAYERS)
+        del self.output
+
     def choose_output(self, joined, command):
         """'command' has one row for each decision, with 1 for its direction and 0 for the others"""
         outputs = torch.stack([layer(joined).flatten(1) for layer in self.outputs], dim=1)
@@ -119,13 +136,18 @@ class CommandNetwork(nn.Module):
     def combine(self, features, extra):
         """From the result of the image layers and the other numbers to the output"""
         command = extra[:, :self.num_commands]
+        if self.has_all_layers:  # a signal is more important than the direction
+            signals = extra[:, -2:]
+            number = torch.tensor(LAYER_OF_COMMAND, device=extra.device)[extra[:, :len(COMMANDS)].argmax(dim=1)]
+            number = torch.where(signals.sum(1) > 0, 3 + signals.argmax(dim=1), number)
+            command = nn.functional.one_hot(number, len(ALL_LAYERS))
         extra = extra * self.extra_scale
         if self.extra is not None:
             extra = self.extra(extra)
         joined = torch.cat([features, extra[:, :, None, None]], dim=1)
         if self.joint is not None:
             joined = self.joint(joined.flatten(1))[:, :, None, None]
-        if self.num_commands:
+        if self.num_commands or self.has_all_layers:
             return self.choose_output(joined, command)
         return self.output(joined).flatten(1)
 
@@ -181,15 +203,27 @@ class PPOModel(TorchRLModule, InferenceOnlyAPI, ValueFunctionAPI):
             if "command" not in self.extra_inputs:
                 raise ValueError("'command_layers' needs the direction as input. Set 'route: True' in the settings.")
             self.policy_net.split_output(self.observation_space["command"].shape[0])
+        if self.model_config.get("signal_layers", False):
+            if "command" not in self.extra_inputs or "lane_change" not in self.extra_inputs:
+                raise ValueError("'signal_layers' needs a route and 'lane_change_input: True'.")
+            for network in (self.policy_net, self.value_net):
+                network.split_all()
 
     def load_with_new_inputs(self, network):
         """
         The weights of a trained network that may have less inputs. The new ones have to be the last. Their weights
-        are 0, so that the outputs stay the same until the training needs them
+        are 0, so that the outputs stay the same until the training needs them. With 'signal_layers', each last layer
+        starts as a copy of the one of the trained network
         """
         if self.extra_inputs[:len(network.extra_inputs)] != network.extra_inputs:
             raise ValueError("Other inputs: {} and {}".format(network.extra_inputs, self.extra_inputs))
         weights = dict(network.state_dict())
+        if self.model_config.get("signal_layers", False) and not network.model_config.get("signal_layers", False):
+            for part in ("policy_net", "value_net"):
+                for name in ("weight", "bias"):
+                    old = weights.pop("{}.output.{}".format(part, name))
+                    for number in range(len(getattr(self, part).outputs)):
+                        weights["{}.outputs.{}.{}".format(part, number, name)] = old
         if self.extra_inputs != network.extra_inputs:
             for name, own in self.state_dict().items():
                 old = weights.get(name)
@@ -204,7 +238,7 @@ class PPOModel(TorchRLModule, InferenceOnlyAPI, ValueFunctionAPI):
         if not isinstance(network, CommandNetwork):
             outputs = [network[-2]]
         else:
-            outputs = network.outputs if network.num_commands else [network.output]
+            outputs = network.outputs if network.num_commands or network.has_all_layers else [network.output]
         with torch.no_grad():
             for output in outputs:
                 output.bias[self.action_space.shape[0]:] += extra_log_std
