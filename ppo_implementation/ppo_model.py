@@ -12,7 +12,8 @@ from ray.rllib.core.rl_module.apis import InferenceOnlyAPI, ValueFunctionAPI
 from ray.rllib.core.rl_module.torch import TorchRLModule
 from ray.rllib.evaluation.postprocessing import Postprocessing
 
-from ppo_implementation.ppo_pictures import NUM_LAYERS, share_table, unpack_layers
+from ppo_implementation.ppo_pictures import NUM_LAYERS, mirror_packed, share_table, unpack_layers
+from ppo_implementation.ppo_route import COMMANDS
 
 # Number of observations that are converted to float at the same time when no gradients are needed
 VALUE_CHUNK_SIZE = 32
@@ -146,6 +147,9 @@ class PPOModel(TorchRLModule, InferenceOnlyAPI, ValueFunctionAPI):
         self.num_frames = self.model_config["num_frames"]
         self.register_buffer("class_table", share_table(), persistent=False)
         self.pictures = None  # all pictures of one update, see StackPictures
+        self.mirror_loss = self.model_config.get("mirror_loss", 0.0)  # see get_mirror_loss()
+        if self.mirror_loss and not (self.class_layers and "command" in self.extra_inputs):
+            raise ValueError("'mirror_loss' needs 'class_layers' and a route")
         num_actions = self.action_space.shape[0]
 
         # The policy returns the mean and the logarithm of the standard deviation of each action
@@ -249,6 +253,32 @@ class PPOModel(TorchRLModule, InferenceOnlyAPI, ValueFunctionAPI):
         ).split(first[0].out_channels, dim=1)
         return {Columns.ACTION_DIST_INPUTS: self.run_after_first(self.policy_net, obs, policy),
                 Columns.EMBEDDINGS: value}
+
+    def mirror(self, obs):
+        """The same situation as in a mirror: left and right change places in the pictures and in the directions"""
+        images = obs["image"]
+        images = self.pictures[images] if images.ndim == 2 else images
+        mirrored = {**obs, "image": mirror_packed(images[:, :, self.model_config["mirror_cameras"]])}
+        order = [COMMANDS.index({"left": "right", "right": "left"}.get(name, name)) for name in COMMANDS]
+        mirrored["command"] = obs["command"][:, order]
+        if "lane_change" in obs:
+            mirrored["lane_change"] = obs["lane_change"].flip(1)
+        return mirrored
+
+    def get_mirror_loss(self, obs, outputs, values):
+        """
+        How different the car drives in a mirrored situation, where it should steer the same to the other side
+        and expect the same reward. 'outputs' and 'values' are the ones of the real situation. The difference of
+        the actions is measured in standard deviations.
+        """
+        mirrored = self.mirror(obs)
+        side = outputs.new_ones(outputs.shape[1])
+        side[1] = -1  # the steering. The standard deviations stay the same
+        num_actions = outputs.shape[1] // 2
+        difference = outputs - side * self.run(self.policy_net, mirrored)
+        std = outputs[:, num_actions:].detach().exp()
+        actions = (difference[:, :num_actions] / std) ** 2 + difference[:, num_actions:] ** 2
+        return actions.sum(1).mean(), ((values - self.run(self.value_net, mirrored).squeeze(-1)) ** 2).mean()
 
     @staticmethod
     def get_layers(network):

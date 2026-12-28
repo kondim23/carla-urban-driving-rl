@@ -41,6 +41,13 @@ def load_settings(path):
     settings["model"]["num_frames"] = experiment["others"]["framestack"]
     experiment["others"]["pack_images"] = settings["model"].get("class_layers", False)
 
+    # A mirror also changes the places of the cameras on the left and on the right
+    if settings["model"].get("mirror_loss"):
+        cameras = [name for name, sensor in experiment["hero"]["sensors"].items()
+                   if sensor["type"].startswith("sensor.camera")][::-1]
+        settings["model"]["mirror_cameras"] = [cameras.index(
+            name.replace("left", "right") if "left" in name else name.replace("right", "left")) for name in cameras]
+
     # The cameras only draw at the last tick of each decision. The time is a little shorter than these
     # ticks, because with exactly the same time, rounding makes the second image one tick late
     ticks = experiment["others"].get("ticks_per_decision", 1)

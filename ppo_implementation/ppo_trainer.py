@@ -74,4 +74,11 @@ class CustomPPOLearner(PPOTorchLearner):
 
         self.metrics.log_value((module_id, "thesis_vf_loss"), value_loss, window=1)
 
-        return policy_loss + config.vf_loss_coeff * value_loss
+        loss = policy_loss + config.vf_loss_coeff * value_loss
+        if module.mirror_loss:
+            action_difference, value_difference = module.get_mirror_loss(
+                batch[Columns.OBS], fwd_out[Columns.ACTION_DIST_INPUTS], values)
+            self.metrics.log_value((module_id, "mirror_actions"), action_difference, window=1)
+            self.metrics.log_value((module_id, "mirror_values"), value_difference, window=1)
+            loss = loss + module.mirror_loss * (action_difference + config.vf_loss_coeff * value_difference)
+        return loss

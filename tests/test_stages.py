@@ -25,6 +25,7 @@ from ppo_implementation.ppo_green_area import GreenArea, OneLaneArea
 from ppo_implementation.ppo_lane_starts import BEFORE_END, NEAR, LaneStarts
 from ppo_implementation.ppo_local_run import get_kl_factor, start_from
 from ppo_implementation.ppo_model import PPOModel
+from ppo_implementation.ppo_pictures import mirror_packed, pack_classes
 from ppo_implementation.ppo_route import Route
 from ppo_implementation.ppo_turn_starts import FURTHEST, NEAREST, TurnStarts
 from rllib_integration.carla_core import CarlaCore
@@ -46,6 +47,7 @@ TWO_TOWNS = load("ppo_config_local_v20.yaml")
 ONE_LANE = load("ppo_config_local_v21.yaml")
 SAME_LANE = load("ppo_config_local_v22.yaml")
 BETWEEN = load("ppo_config_local_v23.yaml")
+MIRROR = load("ppo_config_local_v24.yaml")
 
 
 class TestSettings(unittest.TestCase):
@@ -840,6 +842,67 @@ class TestLaneStarts(unittest.TestCase):
         starts, chosen = self.get_starts(35)
         self.assertEqual(starts.lanes, {True: [], False: []})
         self.assertEqual(set(chosen[True]), {None})
+
+
+class TestMirror(unittest.TestCase):
+    def make(self):
+        torch.manual_seed(0)
+        space = Dict({"image": Box(0, 4095, (3, 36, 36), np.int16), "command": Box(0.0, 1.0, (4,), np.float32),
+                      "lane_change": Box(0.0, 1.0, (2,), np.float32)})
+        settings = {"conv_filters": [[4, [5, 5], 4], [8, [5, 5], 4], [16, [3, 3], 1]], "num_frames": 4,
+                    "class_layers": True, "mirror_loss": 0.1, "mirror_cameras": [1, 0, 2]}
+        model = PPOModel(observation_space=space, action_space=Box(-1.0, 1.0, (2,), float), model_config=settings)
+        obs = {"image": torch.randint(0, 4096, (2, 4, 3, 36, 36), dtype=torch.int16),
+               "command": torch.eye(4)[[1, 3]], "lane_change": torch.tensor([[1.0, 0.0], [0.0, 0.0]])}
+        return model, obs
+
+    def test_settings(self):
+        self.assertEqual(PPOExperiment(MIRROR["env_config"]["experiment"]).cameras,
+                         ["cam_sem_seg_right", "cam_sem_seg_left", "cam_sem_seg_front"])
+        self.assertEqual(MIRROR["model"]["mirror_cameras"], [1, 0, 2])
+        self.assertNotIn("mirror_loss", BETWEEN["model"])
+
+    def test_picture(self):
+        image = np.random.default_rng(0).integers(0, 29, (3, 20, 30))
+        expected = pack_classes(image[..., ::-1])
+        self.assertTrue(np.array_equal(mirror_packed(torch.from_numpy(pack_classes(image))).numpy(), expected))
+
+    def test_two_mirrors_change_nothing(self):
+        model, obs = self.make()
+        once = model.mirror(obs)
+        self.assertTrue(torch.equal(once["image"][:, :, 0], mirror_packed(obs["image"][:, :, 1])))
+        self.assertEqual(once["command"].argmax(1).tolist(), [2, 3])  # right instead of left, and still straight on
+        self.assertEqual(once["lane_change"].tolist(), [[0.0, 1.0], [0.0, 0.0]])
+        twice = model.mirror(once)
+        for name in obs:
+            self.assertTrue(torch.equal(twice[name], obs[name]))
+
+    def test_loss(self):
+        model, obs = self.make()
+        with torch.no_grad():
+            mirrored = model.mirror(obs)
+            outputs, values = model.run(model.policy_net, obs), model.run(model.value_net, obs).squeeze(-1)
+            other = model.run(model.policy_net, mirrored) * torch.tensor([1.0, -1.0, 1.0, 1.0])
+            other_values = model.run(model.value_net, mirrored).squeeze(-1)
+            actions, value = model.get_mirror_loss(obs, outputs, values)
+            expected = ((outputs - other)[:, :2] / outputs[:, 2:].exp()) ** 2 + (outputs - other)[:, 2:] ** 2
+            self.assertAlmostEqual(float(actions), float(expected.sum(1).mean()), places=5)
+            self.assertAlmostEqual(float(value), float(((values - other_values) ** 2).mean()), places=5)
+            for part in model.get_mirror_loss(obs, other, other_values):
+                self.assertLess(float(part), 1e-9)  # nothing, when both situations have the same action
+
+    def test_learning_makes_both_sides_equal(self):
+        model, obs = self.make()
+        optimizer = torch.optim.Adam(model.parameters(), 0.001)
+        parts = []
+        for _ in range(30):
+            loss = sum(model.get_mirror_loss(
+                obs, model.run(model.policy_net, obs), model.run(model.value_net, obs).squeeze(-1)))
+            optimizer.zero_grad()
+            loss.backward()
+            optimizer.step()
+            parts.append(float(loss))
+        self.assertLess(parts[-1], 0.2 * parts[0])
 
 
 if __name__ == "__main__":

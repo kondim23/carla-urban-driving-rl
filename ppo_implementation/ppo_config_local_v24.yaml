@@ -1,0 +1,7 @@
+# Local settings for the second stage of training in steps, with a mirror rule: in a mirrored picture the car should
+# steer the same to the other side. The rest is the same as in ppo_config_local_v23.yaml. Start it from a trained
+# network with --start-from
+base: "ppo_config_local_v23.yaml"
+
+model:
+  mirror_loss: 0.1  # weight of the difference between the action in a picture and in its mirror

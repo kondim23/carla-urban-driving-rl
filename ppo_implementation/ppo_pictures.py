@@ -44,6 +44,12 @@ def pack_classes(image):
             | groups[..., 1::2, 0::2] << 6 | groups[..., 1::2, 1::2] << 9)
 
 
+def mirror_packed(packed):
+    """The packed picture as in a mirror: the columns in the other order, and both columns of each 2x2 pixels changed"""
+    packed = packed.flip(-1)
+    return (packed & 0o0707) << 3 | (packed >> 3) & 0o0707
+
+
 def share_table():
     """For each layer and packed number: the share of the 2x2 pixels that belong to the layer"""
     numbers = torch.arange(MAX_PACKED + 1)
