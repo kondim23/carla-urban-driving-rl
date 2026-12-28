@@ -1,0 +1,11 @@
+# Local settings for the third stage of training in steps, with easier starts: in 30% of the drives the signal is on
+# from the start, and the car starts between the two lanes. That is about half of the drives with a signal. When the
+# car finishes most of these lane changes, they start nearer to its old lane. The rest is the same as in
+# ppo_config_local_v27.yaml. Start it from a network of the second stage with --start-from
+base: "ppo_config_local_v27.yaml"
+
+env_config:
+  experiment:
+    hero:
+      random_start:
+        signal_starts: 0.3

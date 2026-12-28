@@ -6,6 +6,7 @@ import numpy as np
 
 from ray.rllib.callbacks.callbacks import RLlibCallback
 
+from ppo_implementation.ppo_lane_change import SIDES
 from ppo_implementation.ppo_reward import LIGHTS
 from ppo_implementation.ppo_route import COMMANDS
 
@@ -26,9 +27,9 @@ class PPOCallbacks(RLlibCallback):
         metrics_logger.log_value("driven_seconds", seconds, reduce="sum")
         metrics_logger.log_value("driven_seconds_total", seconds, reduce="lifetime_sum")
 
-        # How many decisions had each direction and each state of the traffic light as input
+        # How many decisions had each direction, state of the traffic light and signal for a lane change as input
         observation = episode.get_observations(-2)  # the last one belongs to the next decision
-        for key, names in (("command", COMMANDS), ("light", LIGHTS)):
+        for key, names in (("command", COMMANDS), ("light", LIGHTS), ("lane_change", SIDES)):
             if isinstance(observation, dict) and key in observation:
                 for name, value in zip(names, observation[key]):
                     metrics_logger.log_value("decisions_{}_{}".format(key, name.lower()), float(value), reduce="sum")
@@ -52,6 +53,14 @@ class PPOCallbacks(RLlibCallback):
             "red_light_rate": float(env.experiment.done_red_light),
             "at_end_rate": float(env.experiment.done_at_end),
         }
+        area = getattr(env.experiment.reward_v2, "green_area", None)
+        side = getattr(area, "asked", None)
+        if side is not None:  # lane changes: how many signals there were, and how many the car followed to the end
+            kind = "signal_{}_{}".format("at_start" if area.from_start else "later", side)
+            metrics_logger.log_value(kind, 1.0, reduce="sum")
+            metrics_logger.log_value(kind + "_finished", float(area.changed), reduce="sum")
+            metrics_logger.log_value("signal_starts_from_m", env.core.signal_starts.nearest, reduce="mean")
+
         for name, value in episode.custom_data["reward_terms"].items():
             values["reward_" + name] = value  # sum of the episode, not scaled
 

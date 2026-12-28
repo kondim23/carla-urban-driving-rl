@@ -22,7 +22,7 @@ import numpy as np
 
 from ppo_implementation.ppo_experiment import PPOExperiment
 from ppo_implementation.ppo_green_area import GreenArea, OneLaneArea
-from ppo_implementation.ppo_lane_change import BOTH_LANES_STEPS, LaneChangeArea
+from ppo_implementation.ppo_lane_change import BOTH_LANES_STEPS, LaneChangeArea, SignalStarts
 from ppo_implementation.ppo_lane_starts import BEFORE_END, NEAR, LaneStarts
 from ppo_implementation.ppo_local_run import get_kl_factor, start_from
 from ppo_implementation.ppo_model import PPOModel
@@ -52,6 +52,7 @@ MIRROR = load("ppo_config_local_v24.yaml")
 WIDE_ROADS = load("ppo_config_local_v25.yaml")
 LANE_CHANGE = load("ppo_config_local_v26.yaml")
 SIGNAL_LAYERS = load("ppo_config_local_v27.yaml")
+SIGNAL_STARTS = load("ppo_config_local_v28.yaml")
 
 
 class TestSettings(unittest.TestCase):
@@ -960,6 +961,69 @@ class TestLaneChange(unittest.TestCase):
         observation = experiment.get_observation({})[0]
         self.assertEqual(observation["lane_change"].tolist(), [0, 1])
         self.assertTrue(experiment.get_observation_space().contains(observation))
+
+
+class TestSignalStarts(unittest.TestCase):
+    """Starts in the middle of a lane change"""
+
+    def test_settings(self):
+        start = [s["env_config"]["experiment"]["hero"]["random_start"] for s in (SIGNAL_STARTS, SIGNAL_LAYERS)]
+        self.assertEqual(start[0].pop("signal_starts"), 0.3)
+        self.assertEqual(*start)
+
+    def test_places(self):
+        """1.5 to 3 m towards the new lane, almost along the road, left and right in turns"""
+        starts = SignalStarts()
+        start = carla.Transform(carla.Location(x=5, y=0), carla.Rotation(yaw=0))
+        for side, sign in (("right", 1), ("left", -1)):
+            moved = [starts.get_start(start, side) for _ in range(200)]
+            distance = [sign * m.location.y for m in moved]
+            self.assertTrue(1.5 <= min(distance) < 1.7 and 2.8 < max(distance) <= 3)
+            self.assertTrue(all(abs(m.rotation.yaw) <= 10 for m in moved))
+        sides = [starts.choose_side() for _ in range(4)]
+        self.assertEqual(sides[:2], sides[2:])
+        self.assertEqual(set(sides), {"left", "right"})
+
+    def test_room(self):
+        with mock.patch.object(RoadPoint, "is_junction", property(lambda point: not 0 <= point.x < 100)):
+            self.assertEqual([SignalStarts.fits(RoadPoint(x, lane), side) for x, lane, side in (
+                (5, 0, "right"), (5, 1, "left"), (5, 0, "left"), (5, 1, "right"), (60, 0, "right"))],
+                [True, True, False, False, False])
+
+    def test_starts_become_wider(self):
+        starts = SignalStarts()
+        seen = []
+        for changed in [True] * 13 + [False] * 7 + [True] * 100:
+            starts.area = SimpleNamespace(changed=changed)
+            starts.count_last()
+            starts.clear()
+            starts.count_last()  # a drive without a signal at the start does not count
+            seen.append(starts.nearest)
+        self.assertEqual((seen[19], seen[20]), (1.5, 1.5))
+        self.assertEqual(sorted(set(seen)), [0.0, 0.5, 1.0, 1.5])
+        self.assertEqual(seen, sorted(seen, reverse=True))
+
+    def drive(self, side, first, last):
+        """From 'first' to 'last' meters towards the new lane. The sum of the reward for the place, and the area"""
+        start, sign = (0.0, 1) if side == "right" else (3.5, -1)
+        with mock.patch.object(RoadPoint, "is_junction", property(lambda point: not 0 <= point.x < 100)):
+            area = LaneChangeArea(StraightRoad(), carla.Location(x=5, y=start), share=1.0, side=side)
+            total = 0.0
+            for i, x in enumerate(np.arange(5, 60, 0.25)):
+                y = start + sign * (first + (last - first) * min(1.0, i / 40))
+                area.update(carla.Location(x=float(x), y=y), np.array([1.0, 0.0]))
+                self.assertFalse(area.in_other_lane and i < BOTH_LANES_STEPS - 1)
+                total += -0.5 if area.outside else 2 - min(1.0, area.side / (area.width / 2))
+        return total, area
+
+    def test_following_the_signal_pays_most(self):
+        for side in ("left", "right"):
+            for first in (0.0, 1.5, 3.0):
+                (follow, area), (stay, _), (back, other) = (self.drive(side, first, last) for last in (3.5, first, 0.0))
+                self.assertGreater(follow, back + 50)
+                self.assertGreaterEqual(follow, stay)
+                self.assertTrue(area.changed and area.from_start and not other.changed)
+                self.assertEqual((area.asked, other.asked, area.signal, other.signal), (side, side, None, side))
 
 
 class TestSignalLayers(unittest.TestCase):

@@ -15,6 +15,7 @@ from rllib_integration.sensors.sensor_interface import SensorInterface
 from rllib_integration.sensors.factory import SensorFactory
 from rllib_integration.helper import join_dicts
 from rllib_integration.dynamic_weather import Weather
+from ppo_implementation.ppo_lane_change import SignalStarts
 from ppo_implementation.ppo_lane_starts import LaneStarts
 from ppo_implementation.ppo_turn_starts import TurnStarts
 
@@ -90,6 +91,7 @@ class CarlaCore:
         self.traffic_manager = None
         self.turn_starts = None
         self.lane_starts = None
+        self.signal_starts = SignalStarts()  # stays the same in the next town
         self.dynamic_weather = False
         self.elapsed_time = 0.0
         self.speed_factor = 1.0
@@ -347,6 +349,23 @@ class CarlaCore:
                             return hero
         return self.world.try_spawn_actor(self.hero_blueprints, start)
 
+    def spawn_with_signal(self, settings):
+        """A start in the middle of a lane change, see ppo_lane_change.py. None if there is no space"""
+        side = self.signal_starts.choose_side()
+        for _ in range(10):
+            start = self.lane_starts.choose(side == "right")  # the lanes with no other lane to their left, or the others
+            if start is None or not self.signal_starts.fits(self.map.get_waypoint(start.location), side):
+                continue
+            moved = self.signal_starts.get_start(start, side)
+            hero = self.world.try_spawn_actor(self.hero_blueprints, moved) if self.has_space(moved, start) else None
+            if hero is not None:
+                hero.set_target_velocity(random.uniform(0, settings["max_speed"]) / 3.6 * moved.get_forward_vector())
+                self.start_location, self.is_shifted_start = start.location, True
+                self.signal_starts.side = side
+                self.no_left_lane = self.has_no_left_lane(start)
+                return hero
+        return None
+
     def reset_hero(self, hero_config):
         """This function resets / spawns the hero vehicle and its sensors"""
 
@@ -390,6 +409,8 @@ class CarlaCore:
             self.hero.destroy()
             self.hero = None
 
+        self.signal_starts.count_last()
+        self.signal_starts.clear()
         random.shuffle(spawn_points)
         random_start = hero_config.get("random_start") or {}
         if random.random() < random_start.get("right_lane_starts", 0.0):
@@ -408,6 +429,11 @@ class CarlaCore:
             start = self.turn_starts.choose()
             if start is not None:
                 spawn_points.insert(0, start)
+        if random.random() < random_start.get("signal_starts", 0.0):
+            self.hero = self.spawn_with_signal(random_start)
+            if self.hero is not None:
+                print("Hero spawned! Signal: " + self.signal_starts.side)
+                spawn_points = []
         for i in range(0,len(spawn_points)):
             next_spawn_point = spawn_points[i % len(spawn_points)]
             self.hero = self.spawn_hero(next_spawn_point, hero_config.get("random_start"))

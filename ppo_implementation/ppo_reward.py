@@ -131,7 +131,10 @@ class RewardV2:
         self.route = Route(core.map, location, self.prefer_straight)
         if self.all_ways and self.green_area is None:
             if self.lane_change_share:
-                self.green_area = LaneChangeArea(core.map, location, self.lane_change_share)
+                self.green_area = LaneChangeArea(
+                    core.map, location, self.lane_change_share, core.signal_starts.side)
+                if core.signal_starts.side is not None:
+                    core.signal_starts.area = self.green_area
             elif self.one_lane:
                 self.green_area = OneLaneArea(core.map, location, self.same_lane, self.between_junctions)
             else:
