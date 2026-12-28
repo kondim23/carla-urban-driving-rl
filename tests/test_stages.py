@@ -23,7 +23,7 @@ import numpy as np
 from ppo_implementation.ppo_experiment import PPOExperiment
 from ppo_implementation.ppo_green_area import GreenArea, OneLaneArea
 from ppo_implementation.ppo_lane_change import BOTH_LANES_STEPS, LaneChangeArea, SignalStarts
-from ppo_implementation.ppo_lane_starts import BEFORE_END, NEAR, LaneStarts
+from ppo_implementation.ppo_lane_starts import BEFORE_END, EDGE_ANGLE, NEAR, LaneStarts
 from ppo_implementation.ppo_local_run import get_kl_factor, start_from
 from ppo_implementation.ppo_model import PPOModel
 from ppo_implementation.ppo_pictures import mirror_packed, pack_classes
@@ -56,6 +56,7 @@ SIGNAL_LAYERS = load("ppo_config_local_v27.yaml")
 SIGNAL_STARTS = load("ppo_config_local_v28.yaml")
 ONLY_SIGNALS = load("ppo_config_local_v29.yaml")
 DEEP_LAYERS = load("ppo_config_local_v30.yaml")
+EDGE_STARTS = load("ppo_config_local_v31.yaml")
 
 
 class TestSettings(unittest.TestCase):
@@ -1180,6 +1181,65 @@ class TestOnlySignals(unittest.TestCase):
                     self.assertEqual({s.lane for s in starts}, {lane})
                     self.assertEqual({s.x for s in starts}, places)
 
+
+
+class TestEdgeStarts(unittest.TestCase):
+    """Starts near the line, where only the layer that follows the lane learns to drive"""
+
+    def test_settings(self):
+        start = [s["env_config"]["experiment"]["hero"]["random_start"] for s in (EDGE_STARTS, WIDE_ROADS)]
+        self.assertEqual({k: v for k, v in start[0].items() if k != "edge_starts"}, start[1])
+        self.assertEqual(EDGE_STARTS["training"], WIDE_ROADS["training"])
+        reward = [vars(PPOExperiment(s["env_config"]["experiment"]).reward_v2) for s in (EDGE_STARTS, WIDE_ROADS)]
+        self.assertEqual(*reward)
+        for wrong in ({"signal_layers": False, "signal_hidden_size": None}, {"train_only_signals": True}):
+            settings = copy.deepcopy(EDGE_STARTS)
+            settings["model"].update(wrong)
+            with self.assertRaises(ValueError):
+                TestNewInputs.make(settings, 0)
+
+    def test_places(self):
+        """Inside the lane, near the line on this side, and turned to the centre more often than away from it"""
+        start = carla.Transform(carla.Location(x=5, y=0), carla.Rotation(yaw=0))
+        for side, sign in (("right", 1), ("left", -1)):
+            moved = [LaneStarts.move_to_edge(start, side) for _ in range(400)]
+            distance = np.array([sign * m.location.y for m in moved])
+            inwards = np.array([-sign * m.rotation.yaw for m in moved])
+            self.assertTrue(1.0 <= distance.min() < 1.1 and 1.6 < distance.max() <= 1.701)
+            self.assertTrue(EDGE_ANGLE[0] - 0.01 <= inwards.min() < 0 and 18 < inwards.max() <= EDGE_ANGLE[1] + 0.01)
+            exact = LaneStarts.move_to_edge(start, side, 1.2, 10)
+            self.assertAlmostEqual(exact.location.y, sign * 1.2, places=4)
+            self.assertAlmostEqual(exact.rotation.yaw, -sign * 10, places=4)
+
+    def test_side_with_another_lane(self):
+        """The car comes from the lane on this side, and it is not in that lane at the start"""
+        starts, _ = TestLaneStarts.get_starts(100)
+        map_ = SimpleNamespace(get_waypoint=lambda location: RoadPoint(location.x, round(location.y / 3.5)))
+        for side, y in (("right", 0.0), ("left", 3.5)):
+            for _ in range(50):
+                start = starts.choose_at_edge(map_, side)
+                self.assertAlmostEqual(start.location.y, y, places=4)
+                moved = LaneStarts.move_to_edge(start, side)
+                self.assertLess(abs(moved.location.y - y), 1.75)
+
+    def test_only_follow_learns(self):
+        """After steps of the optimiser, the turns and the lane changes drive exactly as before"""
+        model = TestNewInputs.make(EDGE_STARTS, 0)
+        before = {name: value.clone() for name, value in model.state_dict().items()}
+        optimiser = torch.optim.Adam(model.parameters(), lr=0.01)
+        cases = [TestSignalLayers.get_obs(*case) for case in TestSignalLayers.CASES.values()]
+        obs = {name: torch.cat([case[name] for case in cases]) for name in cases[0]}
+        for _ in range(3):
+            optimiser.zero_grad()
+            out = model._forward_train({"obs": obs})
+            values = model.run_after_first(model.value_net, obs, out["embeddings"])
+            (out["action_dist_inputs"].square().sum() + values.square().sum()).backward()
+            optimiser.step()
+        changed = {name for name, value in model.state_dict().items() if not torch.equal(value, before[name])}
+        self.assertEqual({name for name in changed if name.startswith("policy_net")},
+                         {"policy_net.outputs.0.{}{}".format(layer, part)
+                          for layer in ("", "hidden.", "hidden_output.") for part in ("weight", "bias")})
+        self.assertIn("value_net.features.1.weight", changed)
 
 
 class TestDeepLayers(unittest.TestCase):

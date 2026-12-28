@@ -16,7 +16,7 @@ from rllib_integration.sensors.factory import SensorFactory
 from rllib_integration.helper import join_dicts
 from rllib_integration.dynamic_weather import Weather
 from ppo_implementation.ppo_lane_change import FIRST_NEAREST_START, FIRST_SIGNAL, ROOM, SignalStarts
-from ppo_implementation.ppo_lane_starts import LaneStarts
+from ppo_implementation.ppo_lane_starts import EDGE_SPEED, LaneStarts
 from ppo_implementation.ppo_turn_starts import TurnStarts
 
 IS_WINDOWS = os.name == "nt"
@@ -92,6 +92,7 @@ class CarlaCore:
         self.turn_starts = None
         self.lane_starts = None
         self.signal_starts = None
+        self.edge_side = "left"  # of the last start near the line
         self.dynamic_weather = False
         self.elapsed_time = 0.0
         self.speed_factor = 1.0
@@ -369,6 +370,22 @@ class CarlaCore:
                 return hero
         return None
 
+    def spawn_at_edge(self):
+        """A start near the line of its lane, as after a lane change, left and right in turns. None without space"""
+        self.edge_side = "left" if self.edge_side == "right" else "right"
+        for _ in range(10):
+            start = self.lane_starts.choose_at_edge(self.map, self.edge_side)
+            if start is None:
+                return None
+            moved = self.lane_starts.move_to_edge(start, self.edge_side)
+            hero = self.world.try_spawn_actor(self.hero_blueprints, moved) if self.has_space(moved, start) else None
+            if hero is not None:
+                hero.set_target_velocity(random.uniform(*EDGE_SPEED) / 3.6 * moved.get_forward_vector())
+                self.start_location, self.is_shifted_start = start.location, True
+                self.no_left_lane = self.has_no_left_lane(start)
+                return hero
+        return None
+
     def reset_hero(self, hero_config):
         """This function resets / spawns the hero vehicle and its sensors"""
 
@@ -432,7 +449,12 @@ class CarlaCore:
             start = self.turn_starts.choose()
             if start is not None:
                 spawn_points.insert(0, start)
-        if random.random() < random_start.get("signal_starts", 0.0):
+        if random_start.get("edge_starts") and random.random() < random_start["edge_starts"]:
+            self.hero = self.spawn_at_edge()
+            if self.hero is not None:
+                print("Hero spawned! Near the line on the " + self.edge_side)
+                spawn_points = []
+        if self.hero is None and random.random() < random_start.get("signal_starts", 0.0):
             self.hero = self.spawn_with_signal(random_start)
             if self.hero is not None:
                 print("Hero spawned! Signal: " + self.signal_starts.side)

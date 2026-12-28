@@ -1,0 +1,17 @@
+# Local settings for a second part of the second stage: the car learns to come to the centre of its lane after a lane change.
+# 40% of the drives start near the line, on the side of another lane, turned a little to the centre and already moving.
+# There is no signal. Only the last layer that follows the lane learns to drive, with a hidden part of 128 numbers. All
+# other layers that drive are locked. The value network learns everything. The rest is the same as in
+# ppo_config_local_v25.yaml. Start it from a network of the second stage with --start-from
+base: "ppo_config_local_v25.yaml"
+
+env_config:
+  experiment:
+    hero:
+      random_start:
+        edge_starts: 0.4
+
+model:
+  signal_layers: True
+  signal_hidden_size: 128
+  train_only_follow: True

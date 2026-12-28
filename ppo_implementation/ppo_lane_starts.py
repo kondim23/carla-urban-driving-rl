@@ -10,6 +10,9 @@ LONGEST = 400  # points of 1 m. More than a car drives in one episode
 NEAR = (3, 10)  # m after the junction, where most drives start
 BEFORE_END = 25  # m that are always left
 HEIGHT = 0.5  # m above the road
+EDGE_DISTANCE = (1.0, 1.7)  # m from the centre of the lane. The line is at 1.75 m on most roads
+EDGE_ANGLE = (-5, 20)  # degrees towards the centre
+EDGE_SPEED = (5, 20)  # km/h
 
 
 class LaneStarts:
@@ -68,6 +71,28 @@ class LaneStarts:
         points = random.choice(lanes)  # not more often on long roads, where the drives already take longer
         last = NEAR[1] if random.random() < self.near_share else len(points) - BEFORE_END
         return self.get_start(points[random.randint(NEAR[0], last)])
+
+    def choose_at_edge(self, map_, side):
+        """A start point with another lane on this side, or None"""
+        for _ in range(100):
+            start = self.choose(random.random() < 0.5)
+            if start is not None:
+                lane = map_.get_waypoint(start.location)
+                other = lane.get_left_lane() if side == "left" else lane.get_right_lane()
+                if self.is_same_direction(lane, other):
+                    return start
+        return None
+
+    @staticmethod
+    def move_to_edge(start, side, distance=None, angle=None):
+        """Like a car that has just come over the line on this side: near it, and turned a little to the centre"""
+        distance = random.uniform(*EDGE_DISTANCE) if distance is None else distance
+        angle = random.uniform(*EDGE_ANGLE) if angle is None else angle
+        sign = 1 if side == "right" else -1
+        right = start.get_right_vector()
+        return carla.Transform(
+            start.location + carla.Location(sign * right.x * distance, sign * right.y * distance, 0.2),
+            carla.Rotation(start.rotation.pitch, start.rotation.yaw - sign * angle, start.rotation.roll))
 
     @staticmethod
     def get_start(point):
