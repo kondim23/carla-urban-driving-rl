@@ -15,7 +15,7 @@ from rllib_integration.sensors.sensor_interface import SensorInterface
 from rllib_integration.sensors.factory import SensorFactory
 from rllib_integration.helper import join_dicts
 from rllib_integration.dynamic_weather import Weather
-from ppo_implementation.ppo_lane_change import SignalStarts
+from ppo_implementation.ppo_lane_change import FIRST_NEAREST_START, FIRST_SIGNAL, ROOM, SignalStarts
 from ppo_implementation.ppo_lane_starts import LaneStarts
 from ppo_implementation.ppo_turn_starts import TurnStarts
 
@@ -91,7 +91,7 @@ class CarlaCore:
         self.traffic_manager = None
         self.turn_starts = None
         self.lane_starts = None
-        self.signal_starts = SignalStarts()  # stays the same in the next town
+        self.signal_starts = None
         self.dynamic_weather = False
         self.elapsed_time = 0.0
         self.speed_factor = 1.0
@@ -205,6 +205,9 @@ class CarlaCore:
 
     def setup_experiment(self, experiment_config):
         """Initialize the hero and sensors"""
+        if self.signal_starts is None:  # it stays the same in the next town
+            random_start = experiment_config["hero"].get("random_start") or {}
+            self.signal_starts = SignalStarts(random_start.get("signal_starts_from", FIRST_NEAREST_START))
 
         # Loading a town is slow, so it is skipped when the server has just opened the right one
         self.experiment_config = experiment_config
@@ -353,9 +356,9 @@ class CarlaCore:
         """A start in the middle of a lane change, see ppo_lane_change.py. None if there is no space"""
         side = self.signal_starts.choose_side()
         for _ in range(10):
-            start = self.lane_starts.choose(side == "right")  # the lanes with no other lane to their left, or the others
-            if start is None or not self.signal_starts.fits(self.map.get_waypoint(start.location), side):
-                continue
+            start = self.signal_starts.choose_start(self.lane_starts, self.map, side)
+            if start is None:
+                return None
             moved = self.signal_starts.get_start(start, side)
             hero = self.world.try_spawn_actor(self.hero_blueprints, moved) if self.has_space(moved, start) else None
             if hero is not None:
@@ -434,6 +437,13 @@ class CarlaCore:
             if self.hero is not None:
                 print("Hero spawned! Signal: " + self.signal_starts.side)
                 spawn_points = []
+        if self.hero is None and random_start.get("always_signal", False):
+            side = self.signal_starts.choose_side()
+            starts = [self.signal_starts.choose_start(self.lane_starts, self.map, side, ROOM + FIRST_SIGNAL + 5)
+                      for _ in range(10)]
+            starts = [start for start in starts if start is not None]
+            if starts:
+                spawn_points, self.signal_starts.later_side = starts, side
         for i in range(0,len(spawn_points)):
             next_spawn_point = spawn_points[i % len(spawn_points)]
             self.hero = self.spawn_hero(next_spawn_point, hero_config.get("random_start"))

@@ -209,6 +209,16 @@ class PPOModel(TorchRLModule, InferenceOnlyAPI, ValueFunctionAPI):
             for network in (self.policy_net, self.value_net):
                 network.split_all()
 
+        # Optional: the car only learns in the two layers for a lane change, so it drives the same without a signal.
+        # The value network does not drive, and learns everything
+        self.train_only_signals = self.model_config.get("train_only_signals", False)
+        if self.train_only_signals:
+            if not self.model_config.get("signal_layers", False) or self.mirror_loss:
+                raise ValueError("'train_only_signals' needs 'signal_layers', without 'mirror_loss'")
+            for name, weights in self.policy_net.named_parameters():
+                weights.requires_grad_(name.startswith(tuple(
+                    "outputs.{}.".format(ALL_LAYERS.index(layer)) for layer in ("change left", "change right"))))
+
     def load_with_new_inputs(self, network):
         """
         The weights of a trained network that may have less inputs. The new ones have to be the last. Their weights
@@ -285,6 +295,8 @@ class PPOModel(TorchRLModule, InferenceOnlyAPI, ValueFunctionAPI):
             torch.cat([layer.bias for layer in first]),
             stride=first[0].stride,
         ).split(first[0].out_channels, dim=1)
+        if self.train_only_signals:
+            policy = policy.detach()  # no gradients for the locked layers
         return {Columns.ACTION_DIST_INPUTS: self.run_after_first(self.policy_net, obs, policy),
                 Columns.EMBEDDINGS: value}
 

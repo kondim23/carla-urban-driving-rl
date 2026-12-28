@@ -3,9 +3,30 @@
 import torch
 
 from ray.rllib.algorithms.ppo.torch.ppo_torch_learner import PPOTorchLearner
+from ray.rllib.connectors.connector_v2 import ConnectorV2
 from ray.rllib.core.columns import Columns
 from ray.rllib.evaluation.postprocessing import Postprocessing
 from ray.rllib.utils.torch_utils import explained_variance
+
+
+def get_signal_rows(batch):
+    """The decisions with a signal for a lane change that count for the training"""
+    rows = batch[Columns.OBS]["lane_change"].sum(1) > 0
+    return rows & batch[Columns.LOSS_MASK] if Columns.LOSS_MASK in batch else rows
+
+
+class SignalAdvantages(ConnectorV2):
+    """With 'train_only_signals': mean 0 and standard deviation 1 over the decisions with a signal, not over all"""
+
+    def __call__(self, *, rl_module, batch, episodes, **kwargs):
+        for module_batch in batch.values():
+            rows = get_signal_rows(module_batch)
+            advantages = module_batch[Postprocessing.ADVANTAGES]
+            if rows.sum() > 1:
+                chosen = advantages[rows]
+                advantages = (advantages - chosen.mean()) / chosen.std(correction=0).clamp(min=1e-4)
+            module_batch[Postprocessing.ADVANTAGES] = torch.where(rows, advantages, torch.zeros_like(advantages))
+        return batch
 
 
 class CustomPPOLearner(PPOTorchLearner):
@@ -16,6 +37,8 @@ class CustomPPOLearner(PPOTorchLearner):
     def build(self):
         super().build()
         self.policy_configs = {}
+        if any(module.unwrapped().train_only_signals for module in self.module._rl_modules.values()):
+            self._learner_connector.append(SignalAdvantages())  # after the one that computes the advantages
 
     def get_policy_config(self, module_id, config):
         """The same settings without the value loss of RLlib. Copying them is slow, so it is done once"""
@@ -31,8 +54,10 @@ class CustomPPOLearner(PPOTorchLearner):
         The same as in RLlib, but with one check for invalid numbers instead of two for each weight,
         because the program waits for the GPU at each check. RLlib handles all other cases.
         """
-        gradients = [gradient for gradient in gradients_dict.values() if gradient is not None]
-        if (not gradients or len(gradients) < len(gradients_dict) or self._lr_scheduler_classes is not None
+        # The optimiser skips weights without a gradient: locked ones, or the layers of a lane change without a signal
+        gradients_dict = {name: gradient for name, gradient in gradients_dict.items() if gradient is not None}
+        gradients = list(gradients_dict.values())
+        if (not gradients or self._lr_scheduler_classes is not None
                 or self._grad_scalers is not None
                 or not torch.isfinite(torch.stack(torch._foreach_norm(gradients))).all()):
             return super().apply_gradients(gradients_dict)
@@ -44,10 +69,14 @@ class CustomPPOLearner(PPOTorchLearner):
     def compute_loss_for_module(self, *, module_id, config, batch, fwd_out):
         # Policy, KL and entropy losses come from RLlib, without its own value loss
         policy_config = self.get_policy_config(module_id, config)
-        policy_loss = super().compute_loss_for_module(
-            module_id=module_id, config=policy_config, batch=batch, fwd_out=fwd_out)
-
         module = self.module[module_id].unwrapped()
+        policy_batch, policy_loss = batch, 0.0
+        if module.train_only_signals:  # the other decisions would only make the means smaller, also the one of the KL
+            policy_batch = {**batch, Columns.LOSS_MASK: get_signal_rows(batch)}
+        if policy_batch is batch or policy_batch[Columns.LOSS_MASK].any():
+            policy_loss = super().compute_loss_for_module(
+                module_id=module_id, config=policy_config, batch=policy_batch, fwd_out=fwd_out)
+
         values = module.compute_values(batch, embeddings=fwd_out.get(Columns.EMBEDDINGS))
         previous_values = batch[Columns.VF_PREDS]
         targets = batch[Postprocessing.VALUE_TARGETS]

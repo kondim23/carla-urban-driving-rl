@@ -37,8 +37,8 @@ class SignalStarts:
     0 m. So it learns a lane change from its end to its start.
     """
 
-    def __init__(self):
-        self.nearest = FIRST_NEAREST_START
+    def __init__(self, nearest=FIRST_NEAREST_START):
+        self.nearest = nearest
         self.results = deque(maxlen=STARTS_TO_WIDEN)
         self.last_side = random.choice(SIDES)
         self.clear()
@@ -46,6 +46,7 @@ class SignalStarts:
     def clear(self):
         """No signal at the start of the next drive"""
         self.side = None
+        self.later_side = None  # for a signal some meters after the start
         self.area = None
 
     def count_last(self):
@@ -65,10 +66,19 @@ class SignalStarts:
         return self.last_side
 
     @staticmethod
-    def fits(lane, side):
+    def fits(lane, side, room=ROOM):
         """Whether there is a lane on this side, and enough room until the junction"""
         other = lane.get_left_lane() if side == "left" else lane.get_right_lane()
-        return LaneStarts.is_same_direction(lane, other) and len(LaneStarts.get_points(lane, ROOM + 1)) > ROOM
+        return LaneStarts.is_same_direction(lane, other) and len(LaneStarts.get_points(lane, room + 1)) > room
+
+    def choose_start(self, lane_starts, map_, side, room=ROOM):
+        """A start point with a lane on this side and enough room, or None"""
+        for _ in range(100):
+            # A signal to the right starts in the left lane, or sometimes in one in the middle
+            start = lane_starts.choose(side == "right" and random.random() < 0.7)
+            if start is not None and self.fits(map_.get_waypoint(start.location), side, room):
+                return start
+        return None
 
     def get_start(self, start, side, distance=None):
         """The start point, moved towards the new lane and turned a little"""
@@ -81,8 +91,11 @@ class SignalStarts:
 
 
 class LaneChangeArea(OneLaneArea):
-    def __init__(self, map_, location, share=2 / 3, side=None):
-        """'side': the signal is on from the start, see SignalStarts"""
+    def __init__(self, map_, location, share=2 / 3, side=None, later_side=None, steps_after=None):
+        """
+        'side': the signal is on from the start, see SignalStarts. 'later_side': the signal comes for sure, to this
+        side, if there is enough room. 'steps_after': the drive ends this many steps after a finished lane change
+        """
         super().__init__(map_, location, between_junctions=True)
         self.signal = None  # one of SIDES
         self.old_lane = None  # as long as it still pays
@@ -91,6 +104,7 @@ class LaneChangeArea(OneLaneArea):
         self.asked = None  # the side of the signal of this drive, also when it is over
         self.from_start = side is not None
         self.changed = False  # whether the car has finished a lane change
+        self.steps_left = steps_after
         self.driven = 0.0  # m
         self.plan = None  # side and distance (m) of the signal
         if side is not None:
@@ -98,8 +112,8 @@ class LaneChangeArea(OneLaneArea):
             return
         room = self.get_room(ROOM + LAST_SIGNAL) - ROOM
         sides = self.get_sides()
-        if room >= FIRST_SIGNAL and sides and random.random() < share:
-            self.plan = random.choice(sides), random.uniform(FIRST_SIGNAL, room)
+        if room >= FIRST_SIGNAL and sides and (later_side in sides or random.random() < share):
+            self.plan = later_side if later_side in sides else random.choice(sides), random.uniform(FIRST_SIGNAL, room)
 
     def give_signal(self, side):
         self.signal = self.asked = side
@@ -123,6 +137,9 @@ class LaneChangeArea(OneLaneArea):
     def update(self, location, heading):
         super().update(location, heading)
         self.driven += self.progress
+        if self.changed and self.steps_left is not None:
+            self.steps_left -= 1
+            self.at_end = self.at_end or self.steps_left <= 0
         if self.lane is None or self.at_end:
             return
         position = flat(location)

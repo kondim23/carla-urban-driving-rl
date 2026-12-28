@@ -94,6 +94,10 @@ These settings of the v2 reward are optional:
 | `lane_starts` | With `equal_lane_time`: starts between two junctions, most of them shortly after one, on roads with more than one lane in the direction of the car |
 | `wide_road_starts` | With `lane_starts`: share of the starts on roads with at least three lanes in the direction of the car, in towns that have them |
 | `signal_starts` | With `lane_starts` and `lane_change_share`: share of the drives that start in the middle of a lane change, with the signal on. They start nearer to the old lane when the car finishes most of them |
+| `always_signal` | With `signal_starts`: every other drive also gets a signal, left and right in turns, on roads with enough room |
+| `signal_starts_from` | With `signal_starts`: how near to the old lane these starts begin at first, in meters (default: 1.5) |
+| `seconds_after_change` | With `lane_change_share`: the drive ends this long after a finished lane change |
+| `train_only_signals` | With `signal_layers`: only the two last layers for a lane change learn to drive. The value network learns everything |
 | `other_lane_seconds`, `other_lane_penalty` | Time to come back from another lane of the same direction, and the cost at the end of the episode after that |
 | `lane_centre_cost` | Cost at each step at the edge of the lane, instead of 1. With 0, every place on the side of the road of the car pays the same |
 
@@ -201,6 +205,7 @@ The settings files are in `ppo_implementation/`:
 | `ppo_config_local_v26.yaml` | Optional: the third stage, a lane change between two junctions when a signal asks for it (`lane_change_share`: how many of the drives with enough room get one). It builds on v25 |
 | `ppo_config_local_v27.yaml` | Optional: the third stage with five last layers (`signal_layers` in the settings of the network): follow or straight, left, right, change left and change right. It builds on v26 |
 | `ppo_config_local_v28.yaml` | Optional: the third stage with easier starts (`signal_starts`). It builds on v27 |
+| `ppo_config_local_v29.yaml` | Optional: the third stage where only the two layers for a lane change learn to drive. It builds on v28 |
 | `ppo_config_local_v2.yaml` | The v2 reward, the route and the added inputs, with one decision every 0.05 seconds. It builds on `ppo_config_local.yaml` |
 | `ppo_config_local.yaml` | Values for one computer with a small GPU: one simulator, one town (Town05), 30 other vehicles and a learning rate of 0.00005 |
 | `ppo_config.yaml` | The settings of the thesis, with five towns and 100 vehicles. This larger setup has not been tested yet with the current versions, and Town07 needs the additional maps of CARLA |

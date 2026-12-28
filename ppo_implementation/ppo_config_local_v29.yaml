@@ -1,0 +1,18 @@
+# Local settings for the third stage of training in steps, where the car only learns in the two last layers for a lane
+# change. All other layers that drive are locked, so without a signal it drives exactly like the network it starts from.
+# The value network learns everything. Every drive gets a signal, left and right in turns, on roads with enough room, and
+# ends 3 seconds after a finished lane change. The rest is the same as in ppo_config_local_v28.yaml.
+# Start it from a network of the second stage with --start-from
+base: "ppo_config_local_v28.yaml"
+
+env_config:
+  experiment:
+    hero:
+      random_start:
+        signal_starts: 0.5  # the other half gets the signal 5 to 25 m after the start
+        always_signal: True
+    others:
+      seconds_after_change: 3.0  # the drive is over then, but the reward after it still counts for the training
+
+model:
+  train_only_signals: True

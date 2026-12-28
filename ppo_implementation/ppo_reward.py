@@ -58,7 +58,8 @@ class RewardV2:
                  own_lane_only=False, recovery_seconds=RECOVERY_STEPS * STEP_SECONDS, change_lanes=False,
                  crash_penalty=-END_PENALTY, idle_cost=0.0, driving_bonus=0.0, lane_centre_cost=1.0,
                  all_ways=False, one_lane=False, other_lane_seconds=RECOVERY_STEPS * STEP_SECONDS,
-                 other_lane_penalty=-END_PENALTY, same_lane=False, between_junctions=False, lane_change_share=0.0):
+                 other_lane_penalty=-END_PENALTY, same_lane=False, between_junctions=False, lane_change_share=0.0,
+                 seconds_after_change=None):
         rules = rules or {}
         unknown = set(rules) - set(RULES)
         if unknown:
@@ -78,6 +79,8 @@ class RewardV2:
         self.same_lane = same_lane  # with 'one_lane': also straight on through a junction, see ppo_green_area.py
         self.between_junctions = between_junctions  # with 'one_lane': the episode ends at the next junction
         self.lane_change_share = lane_change_share  # with 'between_junctions': drives with a signal, see ppo_lane_change.py
+        # with 'lane_change_share': the drive ends this long after a finished lane change. None: it goes on
+        self.steps_after_change = None if seconds_after_change is None else round(seconds_after_change / STEP_SECONDS)
         self.other_lane_penalty = other_lane_penalty  # after too much time in another lane of the direction
         self.other_lane_limit = round(other_lane_seconds / STEP_SECONDS)
         self.recovery_steps = round(recovery_seconds / STEP_SECONDS)
@@ -132,7 +135,8 @@ class RewardV2:
         if self.all_ways and self.green_area is None:
             if self.lane_change_share:
                 self.green_area = LaneChangeArea(
-                    core.map, location, self.lane_change_share, core.signal_starts.side)
+                    core.map, location, self.lane_change_share, core.signal_starts.side,
+                    core.signal_starts.later_side, self.steps_after_change)
                 if core.signal_starts.side is not None:
                     core.signal_starts.area = self.green_area
             elif self.one_lane:

@@ -28,6 +28,7 @@ from ppo_implementation.ppo_local_run import get_kl_factor, start_from
 from ppo_implementation.ppo_model import PPOModel
 from ppo_implementation.ppo_pictures import mirror_packed, pack_classes
 from ppo_implementation.ppo_route import Route
+from ppo_implementation.ppo_trainer import SignalAdvantages, get_signal_rows
 from ppo_implementation.ppo_turn_starts import FURTHEST, NEAREST, TurnStarts
 from rllib_integration.carla_core import CarlaCore
 from tests.driving import (
@@ -53,6 +54,7 @@ WIDE_ROADS = load("ppo_config_local_v25.yaml")
 LANE_CHANGE = load("ppo_config_local_v26.yaml")
 SIGNAL_LAYERS = load("ppo_config_local_v27.yaml")
 SIGNAL_STARTS = load("ppo_config_local_v28.yaml")
+ONLY_SIGNALS = load("ppo_config_local_v29.yaml")
 
 
 class TestSettings(unittest.TestCase):
@@ -1107,6 +1109,75 @@ class TestSignalLayers(unittest.TestCase):
             after = model._forward({"obs": obs})["action_dist_inputs"]
         self.assertTrue(torch.allclose(before, trained, atol=1e-5))
         self.assertTrue(torch.allclose(after - before, torch.tensor([[0, 0, 0.5, 0.5]]), atol=1e-5))
+
+
+class TestOnlySignals(unittest.TestCase):
+    """Only the two last layers for a lane change learn to drive"""
+
+    def test_settings(self):
+        self.assertEqual({k: v for k, v in ONLY_SIGNALS["model"].items() if k != "train_only_signals"}, SIGNAL_STARTS["model"])
+        self.assertEqual(ONLY_SIGNALS["training"], SIGNAL_STARTS["training"])
+        reward = [PPOExperiment(s["env_config"]["experiment"]).reward_v2 for s in (ONLY_SIGNALS, SIGNAL_STARTS)]
+        self.assertEqual([r.steps_after_change for r in reward], [60, None])
+        for r in reward:
+            r.steps_after_change = None
+        self.assertEqual(vars(reward[0]), vars(reward[1]))  # no other change of the reward
+        settings = copy.deepcopy(BETWEEN)
+        settings["model"]["train_only_signals"] = True
+        with self.assertRaises(ValueError):
+            TestNewInputs.make(settings, 0)
+
+    def test_locked(self):
+        """After steps of the optimiser over mixed decisions, the car drives exactly the same without a signal"""
+        model = TestNewInputs.make(ONLY_SIGNALS, 0)
+        before = {name: value.clone() for name, value in model.state_dict().items()}
+        optimiser = torch.optim.Adam(model.parameters(), lr=0.01)
+        cases = [TestSignalLayers.get_obs(*case) for case in TestSignalLayers.CASES.values()]
+        obs = {name: torch.cat([case[name] for case in cases]) for name in cases[0]}
+        for _ in range(2):
+            optimiser.zero_grad()
+            out = model._forward_train({"obs": obs})
+            values = model.run_after_first(model.value_net, obs, out["embeddings"])
+            (out["action_dist_inputs"].square().sum() + values.square().sum()).backward()
+            optimiser.step()
+        changed = {name for name, value in model.state_dict().items() if not torch.equal(value, before[name])}
+        self.assertEqual({name for name in changed if name.startswith("policy_net")},
+                         {"policy_net.outputs.{}.{}".format(i, part) for i in (3, 4) for part in ("weight", "bias")})
+        self.assertIn("value_net.features.1.weight", changed)
+
+    def test_advantages(self):
+        """Mean 0 and standard deviation 1 over the decisions with a signal. The others and the extra ones are 0"""
+        signal = torch.tensor([[0, 0], [1, 0], [0, 1], [1, 0], [0, 1.0]])
+        batch = {"obs": {"lane_change": signal}, "loss_mask": torch.tensor([True, True, True, True, False]),
+                 "advantages": torch.tensor([50.0, 1, 2, 3, 70])}
+        self.assertEqual(get_signal_rows(batch).tolist(), [False, True, True, True, False])
+        SignalAdvantages()(rl_module=None, batch={"default_policy": batch}, episodes=[])
+        size = math.sqrt(1.5)
+        self.assertTrue(torch.allclose(batch["advantages"], torch.tensor([0, -size, 0, size, 0])))
+
+    def test_drive_ends_after_the_change(self):
+        with mock.patch.object(RoadPoint, "is_junction", property(lambda point: not 0 <= point.x < 100)):
+            area = LaneChangeArea(StraightRoad(), carla.Location(x=5, y=0), share=0.0, later_side="right", steps_after=60)
+            self.assertEqual(area.plan[0], "right")
+            seen = []
+            for x in np.arange(5, 95, 0.25):
+                area.update(carla.Location(x=float(x), y=0.0 if area.signal is None and not area.changed else 3.5),
+                            np.array([1.0, 0.0]))
+                seen.append((area.changed, area.at_end))
+        self.assertEqual(seen.index((True, True)) - seen.index((True, False)), 60)
+
+    def test_starts(self):
+        """Enough room, and a lane on the side of the signal"""
+        class Lanes:
+            def choose(self, no_left_lane):
+                return SimpleNamespace(location=SimpleNamespace(x=random.choice([5, 48, 80]), lane=random.choice([0, 1])))
+        map_ = SimpleNamespace(get_waypoint=lambda place: RoadPoint(place.x, place.lane))
+        with mock.patch.object(RoadPoint, "is_junction", property(lambda point: not 0 <= point.x < 100)):
+            for side, lane in (("right", 0), ("left", 1)):
+                for room, places in ((45, {5, 48}), (55, {5})):
+                    starts = [SignalStarts().choose_start(Lanes(), map_, side, room).location for _ in range(50)]
+                    self.assertEqual({s.lane for s in starts}, {lane})
+                    self.assertEqual({s.x for s in starts}, places)
 
 
 class TestMirror(unittest.TestCase):
