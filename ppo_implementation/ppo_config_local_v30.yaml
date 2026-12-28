@@ -1,0 +1,8 @@
+# Local settings for the third stage of training in steps, where each of the five last layers has a hidden part next to it,
+# with 128 numbers. The parts start with a result of 0, so the car starts exactly like the network it comes from. As in
+# ppo_config_local_v29.yaml, only the two last layers for a lane change learn to drive. The rest is the same too.
+# Start it from a network of the second stage with --start-from
+base: "ppo_config_local_v29.yaml"
+
+model:
+  signal_hidden_size: 128

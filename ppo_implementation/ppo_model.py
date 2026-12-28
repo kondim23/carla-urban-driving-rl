@@ -66,6 +66,26 @@ def dense(in_size, out_size):
     return [layer, nn.LayerNorm(out_size), nn.ReLU()]
 
 
+class DeepOutput(nn.Conv2d):
+    """
+    A last layer with a hidden part next to it: both get the same numbers, and their results are added. The weights at
+    the end of the hidden part are 0 at first, so that it starts with exactly the outputs of the given layer
+    """
+
+    def __init__(self, layer, hidden_size, num_extra, extra_scale):
+        super().__init__(layer.in_channels, layer.out_channels, 1)
+        self.load_state_dict(layer.state_dict())
+        self.hidden = conv2d(layer.in_channels, hidden_size, 1, 1)
+        self.hidden_output = nn.Conv2d(hidden_size, layer.out_channels, 1)
+        with torch.no_grad():
+            self.hidden.weight[:, -num_extra:] /= extra_scale
+            self.hidden_output.weight.zero_()
+            self.hidden_output.bias.zero_()
+
+    def forward(self, joined):
+        return super().forward(joined) + self.hidden_output(nn.functional.relu(self.hidden(joined)))
+
+
 ALL_LAYERS = ("follow or straight", "left", "right", "change left", "change right")
 LAYER_OF_COMMAND = [{"follow": 0, "straight": 0, "left": 1, "right": 2}[name] for name in COMMANDS]
 
@@ -90,7 +110,7 @@ class CommandNetwork(nn.Module):
         self.extra_scale = extra_scale
         self.num_commands = 0
         self.has_all_layers = False
-        inputs = num_extra
+        self.num_inputs = inputs = num_extra
         if extra_layer:
             self.extra = nn.Sequential(*dense(num_extra, extra_layer))
             num_extra = extra_layer
@@ -117,15 +137,17 @@ class CommandNetwork(nn.Module):
         self.outputs = nn.ModuleList(copy.deepcopy(self.output) for _ in range(num_commands))
         del self.output
 
-    def split_all(self):
+    def split_all(self, hidden_size=None):
         """
         The last layers of ALL_LAYERS, which start as copies of the present one. The directions have to be the first
-        of the other numbers, and the two signals the last
+        of the other numbers, and the two signals the last. With 'hidden_size', each one has a hidden part, see DeepOutput
         """
         if self.num_commands:
             raise ValueError("The last layer is already split by direction")
         self.has_all_layers = True
-        self.outputs = nn.ModuleList(copy.deepcopy(self.output) for _ in ALL_LAYERS)
+        self.outputs = nn.ModuleList(
+            DeepOutput(self.output, hidden_size, self.num_inputs, self.extra_scale) if hidden_size
+            else copy.deepcopy(self.output) for _ in ALL_LAYERS)
         del self.output
 
     def choose_output(self, joined, command):
@@ -206,8 +228,12 @@ class PPOModel(TorchRLModule, InferenceOnlyAPI, ValueFunctionAPI):
         if self.model_config.get("signal_layers", False):
             if "command" not in self.extra_inputs or "lane_change" not in self.extra_inputs:
                 raise ValueError("'signal_layers' needs a route and 'lane_change_input: True'.")
+            if self.model_config.get("signal_hidden_size") and any(name in layers for name in ("extra_layer", "joint_layers")):
+                raise ValueError("'signal_hidden_size' does not work with 'extra_layer' or 'joint_layers'")
             for network in (self.policy_net, self.value_net):
-                network.split_all()
+                network.split_all(self.model_config.get("signal_hidden_size"))
+        elif self.model_config.get("signal_hidden_size"):
+            raise ValueError("'signal_hidden_size' needs 'signal_layers'")
 
         # Optional: the car only learns in the two layers for a lane change, so it drives the same without a signal.
         # The value network does not drive, and learns everything
@@ -223,7 +249,7 @@ class PPOModel(TorchRLModule, InferenceOnlyAPI, ValueFunctionAPI):
         """
         The weights of a trained network that may have less inputs. The new ones have to be the last. Their weights
         are 0, so that the outputs stay the same until the training needs them. With 'signal_layers', each last layer
-        starts as a copy of the one of the trained network
+        starts as a copy of the one of the trained network. The hidden parts of 'signal_hidden_size' add 0 at first
         """
         if self.extra_inputs[:len(network.extra_inputs)] != network.extra_inputs:
             raise ValueError("Other inputs: {} and {}".format(network.extra_inputs, self.extra_inputs))
@@ -234,6 +260,8 @@ class PPOModel(TorchRLModule, InferenceOnlyAPI, ValueFunctionAPI):
                     old = weights.pop("{}.output.{}".format(part, name))
                     for number in range(len(getattr(self, part).outputs)):
                         weights["{}.outputs.{}.{}".format(part, number, name)] = old
+        if self.model_config.get("signal_hidden_size") and not network.model_config.get("signal_hidden_size"):
+            weights.update({name: own for name, own in self.state_dict().items() if ".hidden" in name})
         if self.extra_inputs != network.extra_inputs:
             for name, own in self.state_dict().items():
                 old = weights.get(name)

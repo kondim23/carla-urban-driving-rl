@@ -55,6 +55,7 @@ LANE_CHANGE = load("ppo_config_local_v26.yaml")
 SIGNAL_LAYERS = load("ppo_config_local_v27.yaml")
 SIGNAL_STARTS = load("ppo_config_local_v28.yaml")
 ONLY_SIGNALS = load("ppo_config_local_v29.yaml")
+DEEP_LAYERS = load("ppo_config_local_v30.yaml")
 
 
 class TestSettings(unittest.TestCase):
@@ -1178,6 +1179,52 @@ class TestOnlySignals(unittest.TestCase):
                     starts = [SignalStarts().choose_start(Lanes(), map_, side, room).location for _ in range(50)]
                     self.assertEqual({s.lane for s in starts}, {lane})
                     self.assertEqual({s.x for s in starts}, places)
+
+
+
+class TestDeepLayers(unittest.TestCase):
+    """Last layers with a hidden part"""
+
+    def test_settings(self):
+        self.assertEqual({k: v for k, v in DEEP_LAYERS["model"].items() if k != "signal_hidden_size"}, ONLY_SIGNALS["model"])
+        self.assertEqual([DEEP_LAYERS[k] for k in ("training", "env_config")], [ONLY_SIGNALS[k] for k in ("training", "env_config")])
+        settings = copy.deepcopy(BETWEEN)
+        settings["model"]["signal_hidden_size"] = 128
+        with self.assertRaises(ValueError):
+            TestNewInputs.make(settings, 0)
+
+    def test_starts_like_the_trained_network(self):
+        """Exactly the same outputs as with plain last layers, and the same weights after a save"""
+        old, plain, deep = TestNewInputs.make(BETWEEN, 0), TestNewInputs.make(ONLY_SIGNALS, 1), TestNewInputs.make(DEEP_LAYERS, 1)
+        plain.load_with_new_inputs(old)
+        deep.load_with_new_inputs(old)
+        with torch.no_grad():
+            for case in TestSignalLayers.CASES.values():
+                obs = TestSignalLayers.get_obs(*case)
+                for name in ("policy_net", "value_net"):
+                    self.assertTrue(torch.equal(plain.run(getattr(plain, name), obs), deep.run(getattr(deep, name), obs)))
+        again = TestNewInputs.make(DEEP_LAYERS, 2)
+        again.load_with_new_inputs(deep)
+        self.assertTrue(all(torch.equal(a, b) for a, b in zip(deep.state_dict().values(), again.state_dict().values())))
+
+    def test_only_two_learn(self):
+        """After three steps of the optimiser, only the two layers for a lane change drive in a different way"""
+        model = TestNewInputs.make(DEEP_LAYERS, 0)
+        before = {name: value.clone() for name, value in model.state_dict().items()}
+        cases = [TestSignalLayers.get_obs(*case) for case in TestSignalLayers.CASES.values()]
+        obs = {name: torch.cat([case[name] for case in cases]) for name in cases[0]}
+        optimiser = torch.optim.Adam(model.parameters(), lr=0.01)
+        for _ in range(3):
+            optimiser.zero_grad()
+            out = model._forward_train({"obs": obs})
+            values = model.run_after_first(model.value_net, obs, out["embeddings"])
+            (out["action_dist_inputs"].square().sum() + values.square().sum()).backward()
+            optimiser.step()
+        changed = {name for name, value in model.state_dict().items() if not torch.equal(value, before[name])}
+        self.assertEqual({name for name in changed if name.startswith("policy_net")},
+                         {"policy_net.outputs.{}.{}{}".format(i, layer, part) for i in (3, 4)
+                          for layer in ("", "hidden.", "hidden_output.") for part in ("weight", "bias")})
+        self.assertIn("value_net.outputs.3.hidden.weight", changed)
 
 
 class TestMirror(unittest.TestCase):

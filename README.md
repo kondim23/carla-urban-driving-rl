@@ -98,6 +98,7 @@ These settings of the v2 reward are optional:
 | `signal_starts_from` | With `signal_starts`: how near to the old lane these starts begin at first, in meters (default: 1.5) |
 | `seconds_after_change` | With `lane_change_share`: the drive ends this long after a finished lane change |
 | `train_only_signals` | With `signal_layers`: only the two last layers for a lane change learn to drive. The value network learns everything |
+| `signal_hidden_size` | With `signal_layers`: each last layer also has a hidden part of this size next to it, which adds 0 at the start |
 | `other_lane_seconds`, `other_lane_penalty` | Time to come back from another lane of the same direction, and the cost at the end of the episode after that |
 | `lane_centre_cost` | Cost at each step at the edge of the lane, instead of 1. With 0, every place on the side of the road of the car pays the same |
 
@@ -206,6 +207,7 @@ The settings files are in `ppo_implementation/`:
 | `ppo_config_local_v27.yaml` | Optional: the third stage with five last layers (`signal_layers` in the settings of the network): follow or straight, left, right, change left and change right. It builds on v26 |
 | `ppo_config_local_v28.yaml` | Optional: the third stage with easier starts (`signal_starts`). It builds on v27 |
 | `ppo_config_local_v29.yaml` | Optional: the third stage where only the two layers for a lane change learn to drive. It builds on v28 |
+| `ppo_config_local_v30.yaml` | Optional: the third stage where each last layer has a hidden part of 128 numbers. It builds on v29 |
 | `ppo_config_local_v2.yaml` | The v2 reward, the route and the added inputs, with one decision every 0.05 seconds. It builds on `ppo_config_local.yaml` |
 | `ppo_config_local.yaml` | Values for one computer with a small GPU: one simulator, one town (Town05), 30 other vehicles and a learning rate of 0.00005 |
 | `ppo_config.yaml` | The settings of the thesis, with five towns and 100 vehicles. This larger setup has not been tested yet with the current versions, and Town07 needs the additional maps of CARLA |
