@@ -59,7 +59,7 @@ class RewardV2:
                  crash_penalty=-END_PENALTY, idle_cost=0.0, driving_bonus=0.0, lane_centre_cost=1.0,
                  all_ways=False, one_lane=False, other_lane_seconds=RECOVERY_STEPS * STEP_SECONDS,
                  other_lane_penalty=-END_PENALTY, same_lane=False, between_junctions=False, lane_change_share=0.0,
-                 seconds_after_change=None, signal_off_at_line=False):
+                 seconds_after_change=None, signal_off_at_line=False, new_lane_after_line=False):
         rules = rules or {}
         unknown = set(rules) - set(RULES)
         if unknown:
@@ -79,6 +79,7 @@ class RewardV2:
         self.same_lane = same_lane  # with 'one_lane': also straight on through a junction, see ppo_green_area.py
         self.between_junctions = between_junctions  # with 'one_lane': the episode ends at the next junction
         self.lane_change_share = lane_change_share  # with 'between_junctions': drives with a signal, see ppo_lane_change.py
+        self.new_lane_after_line = new_lane_after_line  # then the old lane does not pay any more
         self.signal_off_at_line = signal_off_at_line  # then the last layer that follows the lane drives in the new lane
         # with 'lane_change_share': the drive ends this long after a finished lane change. None: it goes on
         self.steps_after_change = None if seconds_after_change is None else round(seconds_after_change / STEP_SECONDS)
@@ -138,7 +139,7 @@ class RewardV2:
                 self.green_area = LaneChangeArea(
                     core.map, location, self.lane_change_share, core.signal_starts.side,
                     core.signal_starts.later_side, self.steps_after_change,
-                    self.signal_off_at_line)
+                    self.signal_off_at_line, self.new_lane_after_line)
                 if core.signal_starts.side is not None:
                     core.signal_starts.area = self.green_area
             elif self.one_lane:

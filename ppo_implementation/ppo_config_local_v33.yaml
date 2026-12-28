@@ -1,0 +1,9 @@
+# Local settings for the third stage, where only the new lane pays as soon as the centre of the car is in it. Before that,
+# the old lane pays for 5 seconds too. A car that comes back to its old lane is in the wrong lane at once.
+# The rest is the same as in ppo_config_local_v32.yaml.
+base: "ppo_config_local_v32.yaml"
+
+env_config:
+  experiment:
+    others:
+      new_lane_after_line: True

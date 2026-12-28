@@ -93,11 +93,12 @@ class SignalStarts:
 
 class LaneChangeArea(OneLaneArea):
     def __init__(self, map_, location, share=2 / 3, side=None, later_side=None, steps_after=None,
-                 off_at_line=False):
+                 off_at_line=False, new_lane_after_line=False):
         """
         'side': the signal is on from the start, see SignalStarts. 'later_side': the signal comes for sure, to this
         side, if there is enough room. 'steps_after': the drive ends this many steps after a finished lane change.
-        'off_at_line': the network sees the signal only until the centre of the car is in the new lane
+        'off_at_line': the network sees the signal only until the centre of the car is in the new lane.
+        'new_lane_after_line': from there on, the old lane does not pay any more, also when the car comes back to it
         """
         super().__init__(map_, location, between_junctions=True)
         self.signal = None  # one of SIDES
@@ -109,6 +110,7 @@ class LaneChangeArea(OneLaneArea):
         self.changed = False  # whether the car has finished a lane change
         self.steps_left = steps_after
         self.off_at_line = off_at_line
+        self.new_lane_after_line = new_lane_after_line
         self.crossed = False  # whether the centre of the car has been in the new lane
         self.driven = 0.0  # m
         self.plan = None  # side and distance (m) of the signal
@@ -172,7 +174,7 @@ class LaneChangeArea(OneLaneArea):
         self.follow_lane(position)
         self.old_lane, self.lane = self.lane, new_lane
         beside_old = max(0.0, self.get_side(self.old_lane, position) - self.old_lane.lane_width / 2)
-        if beside_old < self.beside:
+        if beside_old < self.beside and not (self.new_lane_after_line and self.crossed):
             self.outside = max(self.outside_area, beside_old)
             self.in_other_lane = beside_old > 0 and self.outside_area == 0
         self.width = 3 * self.lane.lane_width  # the cost is highest at the far edge of the old lane

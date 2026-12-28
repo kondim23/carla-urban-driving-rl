@@ -58,6 +58,7 @@ ONLY_SIGNALS = load("ppo_config_local_v29.yaml")
 DEEP_LAYERS = load("ppo_config_local_v30.yaml")
 EDGE_STARTS = load("ppo_config_local_v31.yaml")
 OFF_AT_LINE = load("ppo_config_local_v32.yaml")
+NEW_LANE = load("ppo_config_local_v33.yaml")
 
 
 class TestSettings(unittest.TestCase):
@@ -1288,6 +1289,50 @@ class TestSignalOffAtLine(unittest.TestCase):
         self.assertTrue(all(torch.equal(a, b) for a, b in zip(old.state_dict().values(), new.state_dict().values())))
         learning = {name.split(".")[1] for name, weights in new.policy_net.named_parameters() if weights.requires_grad}
         self.assertEqual(learning, {"3", "4"})
+
+
+class TestNewLaneAfterLine(unittest.TestCase):
+    """After the line, only the new lane pays"""
+
+    @staticmethod
+    def drive(moves, side="right", start=0.0, sign=1, **options):
+        with mock.patch.object(RoadPoint, "is_junction", property(lambda point: not 0 <= point.x < 100)):
+            area = LaneChangeArea(StraightRoad(), carla.Location(x=5, y=start), side=side, **options)
+            seen = []
+            for i, moved in enumerate(moves):
+                area.update(carla.Location(x=5.0 + 0.2 * i, y=start + sign * moved), np.array([1.0, 0.0]))
+                seen.append((round(area.outside, 3), area.in_other_lane, round(area.side / (area.width / 2), 3)))
+        return seen
+
+    def test_settings(self):
+        self.assertEqual([NEW_LANE[k] for k in ("model", "training")], [OFF_AT_LINE[k] for k in ("model", "training")])
+        old, new = (copy.deepcopy(s["env_config"]) for s in (OFF_AT_LINE, NEW_LANE))
+        reward = [vars(PPOExperiment(c["experiment"]).reward_v2) for c in (new, old)]
+        self.assertEqual(reward[0], {**reward[1], "new_lane_after_line": True})
+        self.assertTrue(new["experiment"]["others"].pop("new_lane_after_line"))
+        self.assertEqual(new, old)
+        settings = copy.deepcopy(EDGE_STARTS)
+        settings["env_config"]["experiment"]["others"]["new_lane_after_line"] = True
+        with self.assertRaises(ValueError):
+            PPOExperiment(settings["env_config"]["experiment"])
+
+    def test_same_until_the_car_comes_back(self):
+        """Before the line and in the new lane nothing changes, and crossing the line never costs anything"""
+        moves = [0, 1, 1.7, 1.74, 1.76, 1.8, 2.5, 3.5, 2.0]
+        for side, start, sign in (("right", 0.0, 1), ("left", 3.5, -1)):
+            new, old = (self.drive(moves, side, start, sign, new_lane_after_line=on) for on in (True, False))
+            self.assertEqual(new, old)
+            self.assertTrue(all(outside == 0 for outside, _, _ in new))
+            costs = [cost for _, _, cost in new[:8]]
+            self.assertEqual(costs, sorted(costs, reverse=True))
+
+    def test_cross_and_come_back(self):
+        moves = [0, 1.0, 1.8, 1.7, 1.0, 0.0, 1.8, 3.5]
+        for side, start, sign in (("right", 0.0, 1), ("left", 3.5, -1)):
+            new, old = (self.drive(moves, side, start, sign, new_lane_after_line=on) for on in (True, False))
+            self.assertEqual([outside for outside, _, _ in new], [0, 0, 0, 0.05, 0.75, 1.75, 0, 0])
+            self.assertEqual([other for _, other, _ in new], [False, False, False, True, True, True, False, False])
+            self.assertTrue(all(outside == 0 for outside, _, _ in old))
 
 
 class TestDeepLayers(unittest.TestCase):
