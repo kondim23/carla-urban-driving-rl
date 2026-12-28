@@ -190,13 +190,23 @@ class OneLaneArea(GreenArea):
             self.lane = self.get_nearest_lane(position)
             if self.lane is None:
                 return
-        forward = flat(self.lane.transform.get_forward_vector())
-        offset = position - flat(self.lane.transform.location)
-        self.side = abs(float(forward[0] * offset[1] - forward[1] * offset[0])) / float(np.linalg.norm(forward))
+        self.outside_area = self.outside
+        self.measure(position)
+
+    def measure(self, position):
+        """Where the car is in its lane, or next to it"""
+        self.side = self.get_side(self.lane, position)
         self.width = self.lane.lane_width
-        beside = max(0.0, self.side - self.width / 2)
-        self.in_other_lane = beside > 0 and self.outside == 0
-        self.outside = max(self.outside, beside)
+        self.beside = max(0.0, self.side - self.width / 2)
+        self.in_other_lane = self.beside > 0 and self.outside_area == 0
+        self.outside = max(self.outside_area, self.beside)
+
+    @staticmethod
+    def get_side(lane, position):
+        """Meters from the centre of the lane"""
+        forward = flat(lane.transform.get_forward_vector())
+        offset = position - flat(lane.transform.location)
+        return abs(float(forward[0] * offset[1] - forward[1] * offset[0])) / float(np.linalg.norm(forward))
 
     @staticmethod
     def get_distance(waypoint, position):

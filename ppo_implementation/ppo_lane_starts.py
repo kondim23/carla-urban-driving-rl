@@ -47,10 +47,10 @@ class LaneStarts:
                 and other.lane_id * lane.lane_id > 0)
 
     @staticmethod
-    def get_points(first):
+    def get_points(first, longest=LONGEST):
         """Points of 1 m until the next junction"""
         points = [first]
-        while len(points) < LONGEST:
+        while len(points) < longest:
             following = [point for point in points[-1].next(1.0) if not point.is_junction]
             if not following:
                 break

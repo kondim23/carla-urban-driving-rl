@@ -1,0 +1,9 @@
+# Local settings for the third stage of training in steps: change to the next lane when a signal asks for it. Two of
+# three drives with enough room get one signal, to the left or to the right. The others only follow their lane. The rest
+# is the same as in ppo_config_local_v25.yaml. Start it from a network of the second stage with --start-from
+base: "ppo_config_local_v25.yaml"
+
+env_config:
+  experiment:
+    others:
+      lane_change_share: 0.667

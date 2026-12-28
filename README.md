@@ -197,6 +197,7 @@ The settings files are in `ppo_implementation/`:
 | `ppo_config_local_v23.yaml` | Optional: the second stage, follow one lane between two junctions, from a trained network. It builds on v21 |
 | `ppo_config_local_v24.yaml` | Optional: the second stage with a mirror rule (`mirror_loss` in the settings of the network): in a mirrored picture, the car should steer the same to the other side. It builds on v23 |
 | `ppo_config_local_v25.yaml` | Optional: the second stage with 30% of the starts on roads with three lanes in the direction of the car. It builds on v23 |
+| `ppo_config_local_v26.yaml` | Optional: the third stage, a lane change between two junctions when a signal asks for it (`lane_change_share`: how many of the drives with enough room get one). It builds on v25 |
 | `ppo_config_local_v2.yaml` | The v2 reward, the route and the added inputs, with one decision every 0.05 seconds. It builds on `ppo_config_local.yaml` |
 | `ppo_config_local.yaml` | Values for one computer with a small GPU: one simulator, one town (Town05), 30 other vehicles and a learning rate of 0.00005 |
 | `ppo_config.yaml` | The settings of the thesis, with five towns and 100 vehicles. This larger setup has not been tested yet with the current versions, and Town07 needs the additional maps of CARLA |

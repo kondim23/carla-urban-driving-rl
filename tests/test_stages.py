@@ -22,6 +22,7 @@ import numpy as np
 
 from ppo_implementation.ppo_experiment import PPOExperiment
 from ppo_implementation.ppo_green_area import GreenArea, OneLaneArea
+from ppo_implementation.ppo_lane_change import BOTH_LANES_STEPS, LaneChangeArea
 from ppo_implementation.ppo_lane_starts import BEFORE_END, NEAR, LaneStarts
 from ppo_implementation.ppo_local_run import get_kl_factor, start_from
 from ppo_implementation.ppo_model import PPOModel
@@ -49,6 +50,7 @@ SAME_LANE = load("ppo_config_local_v22.yaml")
 BETWEEN = load("ppo_config_local_v23.yaml")
 MIRROR = load("ppo_config_local_v24.yaml")
 WIDE_ROADS = load("ppo_config_local_v25.yaml")
+LANE_CHANGE = load("ppo_config_local_v26.yaml")
 
 
 class TestSettings(unittest.TestCase):
@@ -863,6 +865,100 @@ class TestLaneStarts(unittest.TestCase):
                 self.assertEqual({starts.choose(True) for _ in range(50)}, {2})
         self.assertEqual(WIDE_ROADS["env_config"]["experiment"]["hero"]["random_start"]["wide_road_starts"], 0.3)
         self.assertNotIn("wide_road_starts", BETWEEN["env_config"]["experiment"]["hero"]["random_start"])
+
+
+class TestLaneChange(unittest.TestCase):
+    """A signal asks the car to move from its lane to the one next to it. The junction is at x=100"""
+
+    @staticmethod
+    def drive(start, change_at, side=None, length=100, plan_at=10.0):
+        """The car starts at x=5 and is in the other lane after 'change_at' meters. One result per step of 0.25 m"""
+        seen = []
+        with mock.patch.object(RoadPoint, "is_junction", property(lambda point: not 0 <= point.x < length)):
+            area = LaneChangeArea(StraightRoad(), carla.Location(x=5, y=start), share=0.0)
+            area.plan = (side, plan_at) if side else None
+            for x in np.arange(5, length - 5, 0.25):
+                moved = min(1.0, max(0.0, (x - 5 - change_at) / 10)) if change_at is not None else 0.0
+                area.update(carla.Location(x=float(x), y=start + moved * (3.5 - 2 * start)), np.array([1.0, 0.0]))
+                cost = min(1.0, area.side / (area.width / 2))
+                seen.append((float(x) - 5, area.get_vector().tolist(), area.outside, area.in_other_lane, cost))
+        return seen, area
+
+    def test_settings(self):
+        self.assertEqual(PPOExperiment(LANE_CHANGE["env_config"]["experiment"]).reward_v2.lane_change_share, 0.667)
+        self.assertEqual(PPOExperiment(BETWEEN["env_config"]["experiment"]).reward_v2.lane_change_share, 0)
+        for name in ("between_junctions", "lane_change_input"):
+            settings = copy.deepcopy(LANE_CHANGE["env_config"]["experiment"])
+            settings["others"][name] = False
+            with self.assertRaises(ValueError):
+                PPOExperiment(settings)
+
+    def test_change(self):
+        """No step is outside, moving to the new lane costs less and less, and the signal ends in its centre"""
+        for start, side, vector in ((0.0, "right", [0, 1]), (3.5, "left", [1, 0])):
+            seen, area = self.drive(start, 12.0, side)
+            self.assertTrue(area.changed)
+            self.assertEqual(max(s[2] for s in seen), 0)
+            self.assertEqual([s[1] for s in seen if s[0] < 9.5], [[0, 0]] * 38)
+            on = [s for s in seen if s[1] == vector]
+            self.assertAlmostEqual(on[0][0], 10, delta=0.5)
+            self.assertTrue(22 < on[-1][0] < 28, on[-1][0])
+            costs = [s[4] for s in on]
+            self.assertAlmostEqual(costs[0], 2 / 3, delta=0.01)
+            self.assertTrue(all(b <= a + 1e-6 for a, b in zip(costs, costs[1:])))
+            self.assertEqual(seen[-1][1:], ([0, 0], 0.0, False, 0.0))
+
+    def test_no_change_after_the_signal(self):
+        """The old lane pays for five seconds. After that the car is in another lane"""
+        seen, area = self.drive(0.0, None, "right")
+        first = next(i for i, s in enumerate(seen) if s[1] == [0, 1])
+        self.assertFalse(area.changed)
+        self.assertEqual({(s[2], s[3]) for s in seen[:first + BOTH_LANES_STEPS - 1]}, {(0.0, False)})
+        self.assertEqual({(round(s[2], 2), s[3]) for s in seen[first + BOTH_LANES_STEPS + 1:]}, {(1.75, True)})
+        self.assertEqual(seen[-1][1], [0, 1])
+
+    def test_without_a_signal(self):
+        """The same as in the second stage, also when the car changes its lane"""
+        for change_at in (None, 20.0):
+            seen, _ = self.drive(0.0, change_at)
+            self.assertEqual({tuple(s[1]) for s in seen}, {(0, 0)})
+            with mock.patch.object(RoadPoint, "is_junction", property(lambda point: not 0 <= point.x < 100)):
+                area = OneLaneArea(StraightRoad(), carla.Location(x=5), between_junctions=True)
+                for (driven, _, outside, other, cost) in seen:
+                    moved = 0.0 if change_at is None else min(1.0, max(0.0, (driven - change_at) / 10))
+                    area.update(carla.Location(x=5 + driven, y=moved * 3.5), np.array([1.0, 0.0]))
+                    self.assertEqual((area.outside, area.in_other_lane, min(1.0, area.side / (area.width / 2))),
+                                     (outside, other, cost))
+
+    def test_plans(self):
+        """Two of three drives, to a side with a lane, with 45 m left. None on a short road"""
+        def plans(length, y):
+            with mock.patch.object(RoadPoint, "is_junction", property(lambda point: not 0 <= point.x < length)):
+                return [LaneChangeArea(StraightRoad(), carla.Location(x=5, y=y), 0.667).plan for _ in range(300)]
+        for y, side in ((0.0, "right"), (3.5, "left")):
+            found = [plan for plan in plans(65, y) if plan]
+            self.assertAlmostEqual(len(found) / 300, 0.667, delta=0.09)
+            self.assertEqual({plan[0] for plan in found}, {side})
+            self.assertTrue(all(5 <= plan[1] <= 15 for plan in found))
+        self.assertEqual(set(plans(50, 0.0)), {None})
+
+    def test_too_late(self):
+        """The car was next to its lane until there was not enough room"""
+        with mock.patch.object(RoadPoint, "is_junction", property(lambda point: not 0 <= point.x < 70)):
+            area = LaneChangeArea(StraightRoad(), carla.Location(x=5), share=0.0)
+            area.plan = ("right", 10.0)
+            for x in np.arange(5, 65, 0.25):
+                area.update(carla.Location(x=float(x), y=3.5 if x < 40 else 0.0), np.array([1.0, 0.0]))
+                self.assertIsNone(area.signal)
+
+    def test_observation(self):
+        experiment = PPOExperiment(LANE_CHANGE["env_config"]["experiment"])
+        experiment.reset()
+        experiment.last_images, experiment.current_light = np.zeros((3, 150, 150), np.int16), np.zeros(5, np.float32)
+        _, experiment.reward_v2.green_area = self.drive(0.0, None, "right")
+        observation = experiment.get_observation({})[0]
+        self.assertEqual(observation["lane_change"].tolist(), [0, 1])
+        self.assertTrue(experiment.get_observation_space().contains(observation))
 
 
 class TestMirror(unittest.TestCase):

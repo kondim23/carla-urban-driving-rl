@@ -8,13 +8,13 @@ import carla
 
 from rllib_integration.base_experiment import BaseExperiment
 
+from ppo_implementation.ppo_lane_change import SIDES as LANE_CHANGES
 from ppo_implementation.ppo_pictures import MAX_PACKED, pack_classes
 from ppo_implementation.ppo_reward import LIGHTS, RewardV2
 from ppo_implementation.ppo_reward_v3 import RewardV3
 from ppo_implementation.ppo_route import COMMANDS
 
 
-LANE_CHANGES = ("left", "right")
 SPEED_SCALE = 40.0  # km/h that the network gets as 1
 FALLING_DEPTH = 2.0  # m below the nearest road. Not an absolute height, because some towns have hills
 GROUND = ("static.sidewalk", "static.road", "static.roadline", "static.ground", "static.terrain")
@@ -45,7 +45,7 @@ class PPOExperiment(BaseExperiment):
         options = {name: self.config["others"][name]
                    for name in ("change_lanes", "crash_penalty", "idle_cost", "driving_bonus",
                                 "lane_centre_cost", "all_ways", "one_lane", "other_lane_seconds", "other_lane_penalty",
-                                "same_lane", "between_junctions")
+                                "same_lane", "between_junctions", "lane_change_share")
                    if name in self.config["others"]}
         if options and reward != "v2":
             raise ValueError("Only the v2 reward has these settings: {}".format(sorted(options)))
@@ -59,6 +59,9 @@ class PPOExperiment(BaseExperiment):
             raise ValueError("'same_lane' needs 'one_lane'")
         if options.get("between_junctions") and (not options.get("one_lane") or options.get("same_lane")):
             raise ValueError("'between_junctions' needs 'one_lane', without 'same_lane'")
+        if options.get("lane_change_share") and not (
+                options.get("between_junctions") and self.config["others"].get("lane_change_input")):
+            raise ValueError("'lane_change_share' needs 'between_junctions' and 'lane_change_input'")
         self.reward_v2 = None  # the v2 or the v3 reward, which have the same functions
         if reward == "v2":
             self.reward_v2 = RewardV2(
@@ -238,8 +241,10 @@ class PPOExperiment(BaseExperiment):
             observation["light"] = self.current_light
         if self.use_speed:
             observation["speed"] = np.array([self.current_speed / SPEED_SCALE], dtype=np.float32)
-        if self.use_lane_change:  # for a later stage. No lane change is asked for yet
-            observation["lane_change"] = np.zeros(len(LANE_CHANGES), dtype=np.float32)
+        if self.use_lane_change:  # always 0 without 'lane_change_share'
+            has_signals = self.reward_v2.lane_change_share > 0
+            observation["lane_change"] = (self.reward_v2.green_area.get_vector() if has_signals
+                                          else np.zeros(len(LANE_CHANGES), dtype=np.float32))
         return (observation if len(observation) > 1 else images), {}
 
     def get_speed(self, hero):
