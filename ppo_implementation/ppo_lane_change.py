@@ -6,6 +6,7 @@ becomes its lane. For a few seconds the old lane still pays too, so that there i
 until the car has been near the centre of its new lane for a moment.
 """
 
+import math
 import random
 from collections import deque
 
@@ -178,6 +179,16 @@ class LaneChangeArea(OneLaneArea):
             self.outside = max(self.outside_area, beside_old)
             self.in_other_lane = beside_old > 0 and self.outside_area == 0
         self.width = 3 * self.lane.lane_width  # the cost is highest at the far edge of the old lane
+
+    def get_lean(self, look_ahead, max_angle):
+        """
+        The best angle (radians) to the direction of the road, to the right if positive: towards the point 'look_ahead'
+        meters further on the centre of the new lane. At most 'max_angle' degrees. None without a signal and after the line
+        """
+        if self.signal is None or self.crossed:
+            return None
+        angle = min(math.atan2(self.side, look_ahead), math.radians(max_angle))
+        return angle if self.signal == "right" else -angle
 
     def get_vector(self):
         hidden = self.off_at_line and self.crossed

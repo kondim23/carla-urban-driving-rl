@@ -59,6 +59,7 @@ DEEP_LAYERS = load("ppo_config_local_v30.yaml")
 EDGE_STARTS = load("ppo_config_local_v31.yaml")
 OFF_AT_LINE = load("ppo_config_local_v32.yaml")
 NEW_LANE = load("ppo_config_local_v33.yaml")
+LEAN = load("ppo_config_local_v34.yaml")
 
 
 class TestSettings(unittest.TestCase):
@@ -1333,6 +1334,66 @@ class TestNewLaneAfterLine(unittest.TestCase):
             self.assertEqual([outside for outside, _, _ in new], [0, 0, 0, 0.05, 0.75, 1.75, 0, 0])
             self.assertEqual([other for _, other, _ in new], [False, False, False, True, True, True, False, False])
             self.assertTrue(all(outside == 0 for outside, _, _ in old))
+
+
+class TestChangeHeading(unittest.TestCase):
+    """Until the line, the best heading is a lean to the new lane"""
+
+    def test_settings(self):
+        self.assertEqual([LEAN[k] for k in ("model", "training")], [OFF_AT_LINE[k] for k in ("model", "training")])
+        old, new = (copy.deepcopy(s["env_config"]) for s in (OFF_AT_LINE, LEAN))
+        self.assertIsNone(PPOExperiment(old["experiment"]).reward_v2.change_heading)
+        self.assertEqual(PPOExperiment(new["experiment"]).reward_v2.change_heading,
+                         new["experiment"]["others"].pop("change_heading"))
+        self.assertEqual(new, old)
+        settings = copy.deepcopy(EDGE_STARTS)
+        settings["env_config"]["experiment"]["others"]["change_heading"] = {}
+        with self.assertRaises(ValueError):
+            PPOExperiment(settings["env_config"]["experiment"])
+
+    @staticmethod
+    def get_heading_terms(settings, side, moved, degrees, crossed=False, yaw=0.0):
+        """The heading part of one step, 'moved' meters towards the new lane, 'degrees' to its side"""
+        reward = PPOExperiment(settings["env_config"]["experiment"]).reward_v2
+        reward.rules = {**reward.rules, "obstacles": False}
+        start, sign = (0.0, 1) if side == "right" else (3.5, -1)
+        area = LaneChangeArea(StraightRoad(), carla.Location(x=5, y=start), side=side, off_at_line=True)
+        area.crossed = crossed
+        angle = sign * degrees
+        area.update(carla.Location(x=6.0, y=start + sign * moved), np.array([1.0, 0.0]))
+        turn = math.radians(yaw)
+        area.direction = np.array([math.cos(turn), math.sin(turn)])  # a curve: the road has turned here
+        reward.route, reward.green_area, reward.outside, reward.returned = None, area, area.outside, 0.0
+        transform = carla.Transform(carla.Location(x=6.0, y=start + sign * moved), carla.Rotation(yaw=yaw + angle))
+        hero = mock.Mock(get_location=lambda: transform.location, get_transform=lambda: transform)
+        reward.missed_turn = reward.crossed_red = reward.done_other_lane = False
+        reward.last_location, reward.last_speed = None, 0.0
+        with mock.patch.object(reward, "get_thesis_target", lambda *args: 20.0):
+            terms, _ = reward.compute(mock.Mock(hero=hero, map=StraightRoad()), 15.0, 0.0, False, False, False, False)
+        return terms
+
+    def test_best_lean(self):
+        """15 degrees at the old centre and 12.3 at the line, to the left and to the right, also in a curve"""
+        for side in ("left", "right"):
+            for yaw in (0.0, 40.0, -170.0):
+                for moved, best in ((0.0, 15.0), (1.0, 15.0), (1.74, math.degrees(math.atan2(1.76, 8.0)))):
+                    get = lambda degrees: self.get_heading_terms(LEAN, side, moved, degrees, yaw=yaw)["heading"]
+                    self.assertAlmostEqual(get(best), 0.0, places=4)
+                    self.assertAlmostEqual(get(best - 9), -6.0 * 9 / 180, places=4)
+                    self.assertAlmostEqual(get(best + 9), -6.0 * 9 / 180, places=4)
+                    self.assertLess(get(-10), get(0))
+
+    def test_only_until_the_line(self):
+        """After the line, or without the setting, the angle to the lane counts. All other parts never change"""
+        for side in ("left", "right"):
+            for moved, degrees, crossed in ((0.5, 12, False), (1.8, 12, False), (2.5, 5, True), (1.0, 5, True)):
+                new, old = (self.get_heading_terms(s, side, moved, degrees, crossed) for s in (LEAN, OFF_AT_LINE))
+                self.assertAlmostEqual(old["heading"], -degrees / 180, places=4)
+                if crossed or moved > 1.75:
+                    self.assertAlmostEqual(new["heading"], old["heading"], places=6)
+                else:
+                    self.assertGreater(new["heading"], -6.0 * 3.1 / 180)
+                self.assertEqual({**new, "heading": 0}, {**old, "heading": 0})
 
 
 class TestDeepLayers(unittest.TestCase):

@@ -1,0 +1,12 @@
+# Local settings for the third stage, where the best heading of a lane change is not the one of the lane, but a lean to
+# the new one: to a point some meters ahead on its centre, along the road. From the signal until the centre of the car is
+# in the new lane, the car pays for the angle to this heading. The rest is the same as in ppo_config_local_v32.yaml.
+base: "ppo_config_local_v32.yaml"
+
+env_config:
+  experiment:
+    others:
+      change_heading:
+        cost: 6.0  # for 180 degrees, at each step. Without this setting the heading costs 1, compared with the lane
+        look_ahead: 8.0  # m
+        max_angle: 15.0  # degrees
