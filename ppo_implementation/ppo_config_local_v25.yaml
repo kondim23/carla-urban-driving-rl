@@ -1,0 +1,10 @@
+# Local settings for the second stage of training in steps, with more starts on roads with three lanes in the
+# direction of the car. The rest is the same as in ppo_config_local_v23.yaml. Start it from a trained network with
+# --start-from
+base: "ppo_config_local_v23.yaml"
+
+env_config:
+  experiment:
+    hero:
+      random_start:
+        wide_road_starts: 0.3  # share of the starts, in towns that have such roads

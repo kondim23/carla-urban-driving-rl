@@ -48,6 +48,7 @@ ONE_LANE = load("ppo_config_local_v21.yaml")
 SAME_LANE = load("ppo_config_local_v22.yaml")
 BETWEEN = load("ppo_config_local_v23.yaml")
 MIRROR = load("ppo_config_local_v24.yaml")
+WIDE_ROADS = load("ppo_config_local_v25.yaml")
 
 
 class TestSettings(unittest.TestCase):
@@ -842,6 +843,26 @@ class TestLaneStarts(unittest.TestCase):
         starts, chosen = self.get_starts(35)
         self.assertEqual(starts.lanes, {True: [], False: []})
         self.assertEqual(set(chosen[True]), {None})
+
+    def test_wide_roads(self):
+        def lane(number, count):
+            point = SimpleNamespace(lane_id=-number, lane_type=carla.LaneType.Driving, name=(number, count))
+            point.get_left_lane = lambda: lane(number - 1, count) if number > 1 else SimpleNamespace(
+                lane_id=1, lane_type=carla.LaneType.Driving)
+            point.get_right_lane = lambda: lane(number + 1, count) if number < count else None
+            return point
+
+        self.assertEqual([LaneStarts.is_wide(lane(number, count)) for number, count in (
+            (1, 2), (2, 2), (1, 3), (2, 3), (3, 3))], [False, False, True, True, True])
+        for share, many in ((None, 0.1), (0.2, 0.2), (0.0, 0.0)):
+            starts = LaneStarts(SimpleNamespace(get_topology=lambda: []), wide_share=share)
+            starts.lanes[False] = [[lane(2, 2)] * 100] * 18 + [[lane(2, 3)] * 100, [lane(3, 3)] * 100]
+            starts.lanes[True] = [[lane(1, 2)] * 100]  # no wide road: the other ones stay
+            with mock.patch.object(LaneStarts, "get_start", staticmethod(lambda point: point.name[1])):
+                self.assertAlmostEqual(np.mean([starts.choose(False) == 3 for _ in range(3000)]), many, delta=0.03)
+                self.assertEqual({starts.choose(True) for _ in range(50)}, {2})
+        self.assertEqual(WIDE_ROADS["env_config"]["experiment"]["hero"]["random_start"]["wide_road_starts"], 0.3)
+        self.assertNotIn("wide_road_starts", BETWEEN["env_config"]["experiment"]["hero"]["random_start"])
 
 
 class TestMirror(unittest.TestCase):

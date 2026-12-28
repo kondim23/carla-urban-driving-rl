@@ -13,7 +13,8 @@ HEIGHT = 0.5  # m above the road
 
 
 class LaneStarts:
-    def __init__(self, map_, shortest=40, near_share=0.7):
+    def __init__(self, map_, shortest=40, near_share=0.7, wide_share=None):
+        self.wide_share = wide_share  # of the starts on roads with three or more lanes. None: each lane equally often
         self.near_share = near_share  # of the starts shortly after a junction. The others are anywhere on the road
         self.lanes = {True: [], False: []}  # without and with another lane to the left: the points of each lane
         found = set()
@@ -28,6 +29,17 @@ class LaneStarts:
             points = self.get_points(first)
             if (has_left or has_right) and len(points) >= shortest:
                 self.lanes[not has_left].append(points)
+
+    @classmethod
+    def is_wide(cls, lane):
+        """Whether the road has at least three lanes in the direction of this one"""
+        count = 1
+        for side in ("get_left_lane", "get_right_lane"):
+            other = getattr(lane, side)()
+            while cls.is_same_direction(lane, other):
+                count += 1
+                other = getattr(other, side)()
+        return count > 2
 
     @staticmethod
     def is_same_direction(lane, other):
@@ -50,6 +62,9 @@ class LaneStarts:
         lanes = self.lanes[no_left_lane]
         if not lanes:
             return None
+        if self.wide_share is not None:
+            wide = random.random() < self.wide_share
+            lanes = [points for points in lanes if self.is_wide(points[0]) == wide] or lanes
         points = random.choice(lanes)  # not more often on long roads, where the drives already take longer
         last = NEAR[1] if random.random() < self.near_share else len(points) - BEFORE_END
         return self.get_start(points[random.randint(NEAR[0], last)])

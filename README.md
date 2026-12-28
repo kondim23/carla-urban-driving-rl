@@ -92,6 +92,7 @@ These settings of the v2 reward are optional:
 | `between_junctions` | With `one_lane`: the episode ends without a cost at the next junction, and the direction is always "follow the lane" |
 | `lane_change_input` | Two more inputs for the network, for lane changes to the left and to the right. They are always 0 until a later stage uses them |
 | `lane_starts` | With `equal_lane_time`: starts between two junctions, most of them shortly after one, on roads with more than one lane in the direction of the car |
+| `wide_road_starts` | With `lane_starts`: share of the starts on roads with at least three lanes in the direction of the car, in towns that have them |
 | `other_lane_seconds`, `other_lane_penalty` | Time to come back from another lane of the same direction, and the cost at the end of the episode after that |
 | `lane_centre_cost` | Cost at each step at the edge of the lane, instead of 1. With 0, every place on the side of the road of the car pays the same |
 
@@ -195,6 +196,7 @@ The settings files are in `ppo_implementation/`:
 | `ppo_config_local_v22.yaml` | Optional: the second stage, keep the same lane through the junctions, from a trained network. Turns are not needed. It builds on v21 |
 | `ppo_config_local_v23.yaml` | Optional: the second stage, follow one lane between two junctions, from a trained network. It builds on v21 |
 | `ppo_config_local_v24.yaml` | Optional: the second stage with a mirror rule (`mirror_loss` in the settings of the network): in a mirrored picture, the car should steer the same to the other side. It builds on v23 |
+| `ppo_config_local_v25.yaml` | Optional: the second stage with 30% of the starts on roads with three lanes in the direction of the car. It builds on v23 |
 | `ppo_config_local_v2.yaml` | The v2 reward, the route and the added inputs, with one decision every 0.05 seconds. It builds on `ppo_config_local.yaml` |
 | `ppo_config_local.yaml` | Values for one computer with a small GPU: one simulator, one town (Town05), 30 other vehicles and a learning rate of 0.00005 |
 | `ppo_config.yaml` | The settings of the thesis, with five towns and 100 vehicles. This larger setup has not been tested yet with the current versions, and Town07 needs the additional maps of CARLA |

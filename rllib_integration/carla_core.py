@@ -399,7 +399,7 @@ class CarlaCore:
             spawn_points.sort(key=lambda transform: self.has_no_left_lane(transform) != kind)
             if random_start.get("lane_starts", False):
                 if self.lane_starts is None:
-                    self.lane_starts = LaneStarts(self.map)
+                    self.lane_starts = LaneStarts(self.map, wide_share=random_start.get("wide_road_starts"))
                 starts = [self.lane_starts.choose(kind) for _ in range(10)]  # the next one if there is no space
                 spawn_points = [start for start in starts if start is not None] or spawn_points
         if random.random() < random_start.get("turn_starts", 0.0):
