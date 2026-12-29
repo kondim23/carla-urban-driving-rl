@@ -1,7 +1,7 @@
 #!/usr/bin/env python
 
 """
-Chooses the lanes of a turn, like a driver who knows the way. Nothing uses it by default.
+Chooses the lanes of a turn, like a driver who knows the way. Only the setting 'turn_line' uses it, see ppo_turn_area.py.
 
 The lanes are numbered from the side of the turn: from the left for a left turn, from the right for a right turn.
 The turning lanes are the ones that the map lets turn to this side, to the same road.
@@ -27,13 +27,15 @@ CHANGE_MARGIN = 10  # m without a signal after a junction, and before the next o
 LONGEST_WAY = 200  # m, of a junction
 LONGEST_ROAD = 400  # m, no need to look farther
 OTHER_SIDE = {"left": "right", "right": "left"}
+NEXT_TURNS = ("left", "right", "straight", "far")  # at the junction after a turn, as input of the network
+FAR = 80  # m of road. Enough for three lane changes, so the junction after it does not change the lane any more
 
 # before, after: the last point before the junction and the first one after it. number_before, number_after: their lanes.
 # way: the points of 1 m between them. wanted: the best lane of the new road. changes_before: lane changes that the car
 # needs before the junction, positive to the right. changes_after: the same after it, 0 if there is not enough road.
-# is_enough: whether the car gets to the wanted lane
+# is_enough: whether the car gets to the wanted lane. next_turn: one of NEXT_TURNS. length_after: m to the next junction
 Turn = namedtuple("Turn", "side before after way number_before number_after wanted num_turning num_after "
-                          "changes_before changes_after is_enough")
+                          "changes_before changes_after is_enough next_turn length_after", defaults=("far", LONGEST_ROAD))
 
 
 def get_road(lane):
@@ -152,11 +154,45 @@ def plan_turn(lane, side, next_side=None, road=None):
     is_enough = length_after >= get_needed_length(abs(changes_after))
     way = ways[number_after]
     return Turn(side, before, way[-1], way[:-1], places[chosen - 1], number_after, wanted, len(turning), num_after,
-                (places[chosen - 1] - number) * to_right, changes_after if is_enough else 0, is_enough)
+                (places[chosen - 1] - number) * to_right, changes_after if is_enough else 0, is_enough,
+                next_side if next_side in NEXT_TURNS and length_after <= FAR else "far", length_after)
 
 
-def get_line(turn, before=10, after=15):
-    """The turn as one line, [n, 2]: its lane before the junction, the way through it and the lane after it"""
+def get_next_turns(turn):
+    """The directions that the map allows at the junction after the turn, from any lane. Only "far" if it is far away"""
+    last, length = go_to_junction(turn.after)
+    if last is None or length > FAR:
+        return ["far"]
+    found = {get_command(lane.transform.rotation.yaw, way[-1].transform.rotation.yaw)
+             for lane in get_lanes(last) for way in get_ways(lane)}
+    return [name for name in NEXT_TURNS if name in found] or ["far"]
+
+
+def explain(turn):
+    """One plain sentence for the lanes of a turn, with the reason"""
+    def name(number, count):
+        return "the only lane" if count == 1 else "lane {} from the {}".format(number, turn.side)
+
+    if turn.next_turn == "far":
+        reason = "the next junction is far away"
+    else:
+        reason = ("I drive straight on" if turn.next_turn == "straight" else "I turn " + turn.next_turn)
+        reason += " in {} m".format(turn.length_after)
+    text = "I turn {} into {}".format(turn.side, name(turn.number_after, turn.num_after))
+    if turn.changes_before:
+        text = "I change to {} before the junction and turn {} into {}".format(
+            name(turn.number_before, 0), turn.side, name(turn.number_after, turn.num_after))
+    if turn.wanted == turn.number_after:
+        return "{}, because {}.".format(text, reason)
+    if turn.is_enough:
+        return "{}, the nearest one with a way, and change to {} after it, because {}.".format(
+            text, name(turn.wanted, turn.num_after), reason)
+    return "{}. I need {}, because {}, but the road is too short to change.".format(
+        text, name(turn.wanted, turn.num_after), reason)
+
+
+def get_line_points(turn, before=10, after=15):
+    """The points of 1 m of the turn as one line: its lane before the junction, the way through it and the lane after it"""
     line = [turn.before]
     for _ in range(before):
         previous = [lane for lane in line[0].previous(1.0) if not lane.is_junction]
@@ -169,4 +205,9 @@ def get_line(turn, before=10, after=15):
         if not following:
             break
         line.append(following[0])
-    return np.array([flat(lane.transform.location) for lane in line])
+    return line
+
+
+def get_line(turn, before=10, after=15):
+    """The places of these points, [n, 2]"""
+    return np.array([flat(lane.transform.location) for lane in get_line_points(turn, before, after)])

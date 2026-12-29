@@ -17,6 +17,7 @@ from rllib_integration.helper import join_dicts
 from rllib_integration.dynamic_weather import Weather
 from ppo_implementation.ppo_lane_change import FARTHEST_START, FIRST_NEAREST_START, FIRST_SIGNAL, ROOM, SignalStarts
 from ppo_implementation.ppo_lane_starts import EDGE_SPEED, LaneStarts
+from ppo_implementation.ppo_turn_drives import SPEED as TURN_SPEED, TurnDrives
 from ppo_implementation.ppo_turn_starts import TurnStarts
 
 IS_WINDOWS = os.name == "nt"
@@ -92,6 +93,8 @@ class CarlaCore:
         self.turn_starts = None
         self.lane_starts = None
         self.signal_starts = None
+        self.turn_drives = None
+        self.turn = None  # of this drive, planned by ppo_navigator.py. Only for 'turn_line'
         self.edge_side = "left"  # of the last start near the line
         self.dynamic_weather = False
         self.elapsed_time = 0.0
@@ -225,6 +228,7 @@ class CarlaCore:
         self.map = self.world.get_map()
         self.spectator = None
         self.turn_starts = None  # of this map, see reset_hero()
+        self.turn_drives = None
         self.lane_starts = None
 
         # Choose the weather of the simulation
@@ -372,6 +376,25 @@ class CarlaCore:
                 return hero
         return None
 
+    def spawn_for_turn(self, settings):
+        """A start for one turn, see ppo_turn_drives.py. None without space"""
+        if self.turn_drives is None:
+            self.turn_drives = TurnDrives(self.map, **settings)
+        for _ in range(10):
+            choice = self.turn_drives.choose()
+            if choice is None:
+                continue  # no turns to this side
+            turn, place = choice
+            start = self.turn_drives.get_start(turn, place)
+            hero = self.world.try_spawn_actor(self.hero_blueprints, start)
+            if hero is not None:
+                hero.set_target_velocity(random.uniform(*TURN_SPEED) / 3.6 * start.get_forward_vector())
+                self.start_location, self.is_shifted_start = start.location, True
+                self.turn, self.no_left_lane = turn, None
+                print("Hero spawned! Turn: {}, {:.0f} m from the junction".format(turn.side, place))
+                return hero
+        return None
+
     def spawn_at_edge(self):
         """A start near the line of its lane, as after a lane change, left and right in turns. None without space"""
         self.edge_side = "left" if self.edge_side == "right" else "right"
@@ -433,6 +456,7 @@ class CarlaCore:
 
         self.signal_starts.count_last()
         self.signal_starts.clear()
+        self.turn = None
         random.shuffle(spawn_points)
         random_start = hero_config.get("random_start") or {}
         before_bend = False
@@ -456,7 +480,10 @@ class CarlaCore:
             start = self.turn_starts.choose()
             if start is not None:
                 spawn_points.insert(0, start)
-        if not before_bend and random_start.get("edge_starts") and random.random() < random_start["edge_starts"]:
+        if random_start.get("turn_drives") is not None:
+            self.hero = self.spawn_for_turn(random_start["turn_drives"])
+            spawn_points = [] if self.hero is not None else spawn_points
+        if self.hero is None and not before_bend and random_start.get("edge_starts") and random.random() < random_start["edge_starts"]:
             self.hero = self.spawn_at_edge()
             if self.hero is not None:
                 print("Hero spawned! Near the line on the " + self.edge_side)

@@ -7,8 +7,10 @@ import numpy as np
 from ray.rllib.callbacks.callbacks import RLlibCallback
 
 from ppo_implementation.ppo_lane_change import SIDES
+from ppo_implementation.ppo_navigator import NEXT_TURNS
 from ppo_implementation.ppo_reward import LIGHTS
 from ppo_implementation.ppo_route import COMMANDS
+from ppo_implementation.ppo_turn_area import TurnArea
 
 
 class PPOCallbacks(RLlibCallback):
@@ -29,7 +31,8 @@ class PPOCallbacks(RLlibCallback):
 
         # How many decisions had each direction, state of the traffic light and signal for a lane change as input
         observation = episode.get_observations(-2)  # the last one belongs to the next decision
-        for key, names in (("command", COMMANDS), ("light", LIGHTS), ("lane_change", SIDES)):
+        for key, names in (("command", COMMANDS), ("light", LIGHTS), ("lane_change", SIDES),
+                           ("next_turn", NEXT_TURNS)):
             if isinstance(observation, dict) and key in observation:
                 for name, value in zip(names, observation[key]):
                     metrics_logger.log_value("decisions_{}_{}".format(key, name.lower()), float(value), reduce="sum")
@@ -60,6 +63,9 @@ class PPOCallbacks(RLlibCallback):
             metrics_logger.log_value(kind, 1.0, reduce="sum")
             metrics_logger.log_value(kind + "_finished", float(area.changed), reduce="sum")
             metrics_logger.log_value("signal_starts_from_m", env.core.signal_starts.nearest, reduce="mean")
+        if isinstance(area, TurnArea):  # turns: how many there were, and how many the car finished on its line
+            metrics_logger.log_value("turn_" + area.command, 1.0, reduce="sum")
+            metrics_logger.log_value("turn_{}_finished".format(area.command), float(area.at_end), reduce="sum")
 
         for name, value in episode.custom_data["reward_terms"].items():
             values["reward_" + name] = value  # sum of the episode, not scaled

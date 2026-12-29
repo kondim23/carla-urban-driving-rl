@@ -9,10 +9,12 @@ import carla
 from rllib_integration.base_experiment import BaseExperiment
 
 from ppo_implementation.ppo_lane_change import SIDES as LANE_CHANGES
+from ppo_implementation.ppo_navigator import NEXT_TURNS
 from ppo_implementation.ppo_pictures import MAX_PACKED, pack_classes
 from ppo_implementation.ppo_reward import LIGHTS, RewardV2
 from ppo_implementation.ppo_reward_v3 import RewardV3
 from ppo_implementation.ppo_route import COMMANDS
+from ppo_implementation.ppo_turn_area import TurnArea
 
 
 SPEED_SCALE = 40.0  # km/h that the network gets as 1
@@ -47,7 +49,7 @@ class PPOExperiment(BaseExperiment):
                                 "lane_centre_cost", "all_ways", "one_lane", "other_lane_seconds", "other_lane_penalty",
                                 "same_lane", "between_junctions", "lane_change_share", "seconds_after_change",
                                 "signal_off_at_line", "new_lane_after_line", "change_heading",
-                                "lane_heading", "calm_steering")
+                                "lane_heading", "calm_steering", "turn_line")
                    if name in self.config["others"]}
         if options and reward != "v2":
             raise ValueError("Only the v2 reward has these settings: {}".format(sorted(options)))
@@ -61,6 +63,8 @@ class PPOExperiment(BaseExperiment):
             raise ValueError("'lane_heading' needs 'one_lane'")
         if "calm_steering" in options and not options.get("one_lane"):
             raise ValueError("'calm_steering' needs 'one_lane'")
+        if "turn_line" in options and not options.get("between_junctions"):
+            raise ValueError("'turn_line' needs 'between_junctions'")
         if options.get("same_lane") and not options.get("one_lane"):
             raise ValueError("'same_lane' needs 'one_lane'")
         if options.get("between_junctions") and (not options.get("one_lane") or options.get("same_lane")):
@@ -106,6 +110,9 @@ class PPOExperiment(BaseExperiment):
         self.use_lane_change = self.config["others"].get("lane_change_input", False)
         if self.use_lane_change and not self.use_route:
             raise ValueError("The lane change input needs a route")
+        self.use_next_turn = self.config["others"].get("next_turn_input", False)  # see ppo_navigator.py
+        if self.use_next_turn and not (self.use_lane_change and "turn_line" in options):
+            raise ValueError("'next_turn_input' needs 'turn_line' and 'lane_change_input'")
         self.reward_scale = self.config["others"].get("reward_scale", 1.0)
 
     def update(self, core):
@@ -195,6 +202,8 @@ class PPOExperiment(BaseExperiment):
             spaces["speed"] = Box(0.0, np.inf, (1,), np.float32)
         if self.use_lane_change:
             spaces["lane_change"] = Box(0.0, 1.0, (len(LANE_CHANGES),), np.float32)
+        if self.use_next_turn:
+            spaces["next_turn"] = Box(0.0, 1.0, (len(NEXT_TURNS),), np.float32)
         return Dict(spaces) if len(spaces) > 1 else image_space
 
     def get_actions(self):
@@ -242,7 +251,9 @@ class PPOExperiment(BaseExperiment):
 
         observation = {"image": images}
         if self.use_route:
-            if self.reward_v2.between_junctions:
+            if isinstance(self.reward_v2.green_area, TurnArea):
+                observation["command"] = self.reward_v2.green_area.get_command_vector()
+            elif self.reward_v2.between_junctions:
                 observation["command"] = np.array([name == "follow" for name in COMMANDS], dtype=np.float32)
             else:
                 observation["command"] = self.reward_v2.route.get_command_vector()
@@ -252,8 +263,13 @@ class PPOExperiment(BaseExperiment):
             observation["speed"] = np.array([self.current_speed / SPEED_SCALE], dtype=np.float32)
         if self.use_lane_change:  # always 0 without 'lane_change_share'
             has_signals = self.reward_v2.has_signals
-            observation["lane_change"] = (self.reward_v2.green_area.get_vector() if has_signals
+            is_turn = isinstance(self.reward_v2.green_area, TurnArea)
+            observation["lane_change"] = (self.reward_v2.green_area.get_vector() if has_signals and not is_turn
                                           else np.zeros(len(LANE_CHANGES), dtype=np.float32))
+        if self.use_next_turn:
+            observation["next_turn"] = (
+                self.reward_v2.green_area.get_next_vector() if isinstance(self.reward_v2.green_area, TurnArea)
+                else np.array([name == "far" for name in NEXT_TURNS], dtype=np.float32))
         return (observation if len(observation) > 1 else images), {}
 
     def get_speed(self, hero):

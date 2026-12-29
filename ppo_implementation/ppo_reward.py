@@ -25,6 +25,7 @@ import carla
 from ppo_implementation.ppo_green_area import DRIVABLE, JUNCTION_TOLERANCE, GreenArea, OneLaneArea
 from ppo_implementation.ppo_lane_change import LaneChangeArea
 from ppo_implementation.ppo_route import Route, flat, project
+from ppo_implementation.ppo_turn_area import TurnArea
 
 MAX_SPEED = 20.0  # km/h, on a free road
 LOOK_AHEAD = 20.0  # m
@@ -62,7 +63,7 @@ class RewardV2:
                  all_ways=False, one_lane=False, other_lane_seconds=RECOVERY_STEPS * STEP_SECONDS,
                  other_lane_penalty=-END_PENALTY, same_lane=False, between_junctions=False, lane_change_share=None,
                  seconds_after_change=None, signal_off_at_line=False, new_lane_after_line=False,
-                 change_heading=None, lane_heading=None, calm_steering=None):
+                 change_heading=None, lane_heading=None, calm_steering=None, turn_line=None):
         rules = rules or {}
         unknown = set(rules) - set(RULES)
         if unknown:
@@ -90,6 +91,7 @@ class RewardV2:
         # 'cost', 'max_side' (m) and 'max_angle' (degrees): near the centre of the lane and along it, the car should steer
         # as the bend needs it. Everywhere else, and during a signal, it can steer freely
         self.calm_steering = calm_steering
+        self.turn_line = turn_line  # settings of TurnArea: the drive is one turn, on the line of the navigator (core.turn)
         self.new_lane_after_line = new_lane_after_line  # then the old lane does not pay any more
         self.signal_off_at_line = signal_off_at_line  # then the last layer that follows the lane drives in the new lane
         # with 'lane_change_share': the drive ends this long after a finished lane change. None: it goes on
@@ -146,7 +148,9 @@ class RewardV2:
     def plan_route(self, core, location):
         self.route = Route(core.map, location, self.prefer_straight)
         if self.all_ways and self.green_area is None:
-            if self.has_signals:
+            if self.turn_line is not None and core.turn is not None:
+                self.green_area = TurnArea(core.map, location, core.turn, **self.turn_line)
+            elif self.has_signals:
                 self.green_area = LaneChangeArea(
                     core.map, location, self.lane_change_share, core.signal_starts.side,
                     core.signal_starts.later_side, self.steps_after_change,
@@ -437,6 +441,8 @@ class RewardV2:
             self.target = target_speed(gap)
         else:
             self.target = self.get_thesis_target(core, location, flat_heading)
+        if isinstance(self.green_area, TurnArea):
+            self.target = min(self.target, self.green_area.get_speed_limit())
 
         angle = None
         terms["returning"] = self.returned
@@ -453,6 +459,8 @@ class RewardV2:
         if is_on_lane:
             if not is_outside:
                 terms["speed"] = 1 - abs(speed - self.target) / MAX_SPEED
+                if speed > self.target and isinstance(self.green_area, TurnArea):
+                    terms["speed"] = 1 - self.green_area.too_fast * (speed - self.target) / MAX_SPEED
             if self.route is not None or not waypoint.is_junction:
                 if self.green_area is not None:
                     lane, sideways, width = self.green_area.direction, self.green_area.side, self.green_area.width

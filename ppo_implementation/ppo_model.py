@@ -137,14 +137,16 @@ class CommandNetwork(nn.Module):
         self.outputs = nn.ModuleList(copy.deepcopy(self.output) for _ in range(num_commands))
         del self.output
 
-    def split_all(self, hidden_size=None):
+    def split_all(self, hidden_size=None, num_after_signals=0):
         """
         The last layers of ALL_LAYERS, which start as copies of the present one. The directions have to be the first
-        of the other numbers, and the two signals the last. With 'hidden_size', each one has a hidden part, see DeepOutput
+        of the other numbers. After the two signals come 'num_after_signals' more. With 'hidden_size', each layer has a
+        hidden part, see DeepOutput
         """
         if self.num_commands:
             raise ValueError("The last layer is already split by direction")
         self.has_all_layers = True
+        self.first_signal = self.num_inputs - num_after_signals - 2
         self.outputs = nn.ModuleList(
             DeepOutput(self.output, hidden_size, self.num_inputs, self.extra_scale) if hidden_size
             else copy.deepcopy(self.output) for _ in ALL_LAYERS)
@@ -159,7 +161,7 @@ class CommandNetwork(nn.Module):
         """From the result of the image layers and the other numbers to the output"""
         command = extra[:, :self.num_commands]
         if self.has_all_layers:  # a signal is more important than the direction
-            signals = extra[:, -2:]
+            signals = extra[:, self.first_signal:self.first_signal + 2]
             number = torch.tensor(LAYER_OF_COMMAND, device=extra.device)[extra[:, :len(COMMANDS)].argmax(dim=1)]
             number = torch.where(signals.sum(1) > 0, 3 + signals.argmax(dim=1), number)
             command = nn.functional.one_hot(number, len(ALL_LAYERS))
@@ -184,7 +186,7 @@ class PPOModel(TorchRLModule, InferenceOnlyAPI, ValueFunctionAPI):
         # Inputs next to the image, always in the same order
         self.extra_inputs = []
         if isinstance(self.observation_space, gym.spaces.Dict):
-            self.extra_inputs = [name for name in ("command", "light", "speed", "lane_change")
+            self.extra_inputs = [name for name in ("command", "light", "speed", "lane_change", "next_turn")
                                  if name in self.observation_space.spaces]
         conv_filters = self.model_config["conv_filters"]
         self.class_layers = self.model_config.get("class_layers", False)
@@ -231,7 +233,9 @@ class PPOModel(TorchRLModule, InferenceOnlyAPI, ValueFunctionAPI):
             if self.model_config.get("signal_hidden_size") and any(name in layers for name in ("extra_layer", "joint_layers")):
                 raise ValueError("'signal_hidden_size' does not work with 'extra_layer' or 'joint_layers'")
             for network in (self.policy_net, self.value_net):
-                network.split_all(self.model_config.get("signal_hidden_size"))
+                network.split_all(
+                    self.model_config.get("signal_hidden_size"),
+                    self.observation_space["next_turn"].shape[0] if "next_turn" in self.extra_inputs else 0)
         elif self.model_config.get("signal_hidden_size"):
             raise ValueError("'signal_hidden_size' needs 'signal_layers'")
 
@@ -239,13 +243,17 @@ class PPOModel(TorchRLModule, InferenceOnlyAPI, ValueFunctionAPI):
         # only in the one that follows the lane. The value network does not drive, and learns everything
         self.train_only_signals = self.model_config.get("train_only_signals", False)
         self.train_only_follow = self.model_config.get("train_only_follow", False)
-        self.locks_images = self.train_only_signals or self.train_only_follow
+        self.train_only_turns = self.model_config.get("train_only_turns", False)  # see copy_changes_to_turns()
+        self.locks_images = self.train_only_signals or self.train_only_follow or self.train_only_turns
         if self.locks_images:
             if not self.model_config.get("signal_layers", False) or self.mirror_loss:
                 raise ValueError("'train_only_...' needs 'signal_layers', without 'mirror_loss'")
-            if self.train_only_signals and self.train_only_follow:
-                raise ValueError("Choose one of 'train_only_signals' and 'train_only_follow'")
-            learning = ("change left", "change right") if self.train_only_signals else ("follow or straight",)
+            if self.train_only_signals + self.train_only_follow + self.train_only_turns > 1:
+                raise ValueError("Choose one of 'train_only_signals', 'train_only_follow' and 'train_only_turns'")
+            if self.train_only_turns and any(name in layers for name in ("extra_layer", "joint_layers")):
+                raise ValueError("'train_only_turns' does not work with 'extra_layer' or 'joint_layers'")
+            learning = (("change left", "change right") if self.train_only_signals
+                        else ("left", "right") if self.train_only_turns else ("follow or straight",))
             for name, weights in self.policy_net.named_parameters():
                 weights.requires_grad_(name.startswith(tuple(
                     "outputs.{}.".format(ALL_LAYERS.index(layer)) for layer in learning)))
@@ -279,6 +287,26 @@ class PPOModel(TorchRLModule, InferenceOnlyAPI, ValueFunctionAPI):
                     weights[name] = torch.zeros_like(own)
                     weights[name][:, :old.shape[1]] = old
         self.load_state_dict(weights)  # stops here if a part is missing
+        if self.train_only_turns and not network.model_config.get("train_only_turns", False):
+            self.copy_changes_to_turns()
+
+    def copy_changes_to_turns(self):
+        """
+        The last layers for a turn start as copies of the ones for a lane change to the same side. The direction, for
+        example "left", gives them the same output as "follow" and the signal to the left give the copied layer
+        """
+        sizes = [self.observation_space[name].shape[0] for name in self.extra_inputs]
+        first = {name: sum(sizes[i:]) for i, name in enumerate(self.extra_inputs)}  # counted from the last input
+        with torch.no_grad():
+            for network in (self.policy_net, self.value_net):
+                for number, side in enumerate(("left", "right")):
+                    turn = network.outputs[ALL_LAYERS.index(side)]
+                    turn.load_state_dict(network.outputs[ALL_LAYERS.index("change " + side)].state_dict())
+                    for layer in (turn, getattr(turn, "hidden", None)):
+                        if layer is not None:
+                            command, signal = layer.weight.shape[1] - first["command"], layer.weight.shape[1] - first["lane_change"]
+                            layer.weight[:, command + COMMANDS.index(side)] = (
+                                layer.weight[:, command + COMMANDS.index("follow")] + layer.weight[:, signal + number])
 
     def raise_randomness(self, extra_log_std):
         """
@@ -350,6 +378,8 @@ class PPOModel(TorchRLModule, InferenceOnlyAPI, ValueFunctionAPI):
         mirrored["command"] = obs["command"][:, order]
         if "lane_change" in obs:
             mirrored["lane_change"] = obs["lane_change"].flip(1)
+        if "next_turn" in obs:
+            mirrored["next_turn"] = obs["next_turn"][:, [1, 0, 2, 3]]
         return mirrored
 
     def get_mirror_loss(self, obs, outputs, values):

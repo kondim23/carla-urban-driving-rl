@@ -6,11 +6,14 @@ Use:  python -m unittest tests.test_navigator
 """
 import math
 import unittest
+from types import SimpleNamespace
+from unittest import mock
 
 import carla
 import numpy as np
 
-from ppo_implementation.ppo_navigator import (choose_numbers, get_lanes, get_line, get_needed_length, go_to_junction,
+from ppo_implementation.ppo_navigator import (choose_numbers, get_lanes, get_line, get_needed_length,
+                                              get_next_turns, explain, go_to_junction,
                                               plan_turn)
 
 RADIUS = 10
@@ -137,6 +140,29 @@ class TestTurns(unittest.TestCase):
             self.assertTrue((steps > 0.2).all() and (steps < 1.5).all(), steps)
             self.assertAlmostEqual(line[0][0], 40, places=3)
             self.assertAlmostEqual(line[-1][1], sign * 25, places=3)
+
+
+class TestNextTurn(unittest.TestCase):
+    def test_sentences(self):
+        short, long = ({"length": length} for length in (30, 300))
+        lane = make_lane("left", 1, 2, {1: [1, 2]}, **short)
+        self.assertEqual(explain(plan_turn(lane, "left", "right")),
+                         "I turn left into lane 2 from the left, because I turn right in 30 m.")
+        self.assertEqual(explain(plan_turn(lane, "left", "left")),
+                         "I turn left into lane 1 from the left, because I turn left in 30 m.")
+        far = plan_turn(make_lane("left", 1, 2, {1: [1, 2]}, **long), "left", "right")
+        self.assertEqual((far.next_turn, get_next_turns(far)), ("far", ["far"]))
+        self.assertIn("because the next junction is far away.", explain(far))
+        missing = plan_turn(make_lane("left", 1, 2, {1: [1]}, **short), "left", "right")
+        self.assertIn("I need lane 2 from the left, because I turn right in 30 m, but the road is too short", explain(missing))
+
+    def test_next_turns(self):
+        turn = plan_turn(make_lane("left", 1, 2, {1: [1]}, length=30), "left")
+        self.assertEqual(turn.next_turn, "far")  # not known
+        with mock.patch("ppo_implementation.ppo_navigator.get_ways", lambda lane: [
+                [SimpleNamespace(transform=carla.Transform(carla.Location(), carla.Rotation(
+                    yaw=lane.transform.rotation.yaw + angle)))] for angle in (0, 90)]):
+            self.assertEqual(get_next_turns(turn), ["right", "straight"])
 
 
 if __name__ == "__main__":

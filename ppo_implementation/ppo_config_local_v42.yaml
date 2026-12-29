@@ -1,0 +1,33 @@
+# Local settings for the fourth stage: turns at junctions. Every drive is one turn, left and right in turns, on the line of
+# the navigator. Only the two last layers for a turn learn to drive. They start as copies of the ones for a lane change to
+# the same side. The network gets the direction 5 m before the junction, until its end. Before and after the turn, the locked
+# layer that follows the lane drives. The turns at five junctions are only for the test. Start it from a network of
+# ppo_config_local_v38.yaml with --start-from. The input for the junction after the turn is new, and its weights start at 0
+base: "ppo_config_local_v38.yaml"
+
+env_config:
+  experiment:
+    town: ["Town05_Opt"]
+    hero:
+      random_start:
+        edge_starts: 0.0
+        signal_share: 0.0
+        turn_drives:
+          later_share: 0.5  # of the drives start 5 m before the junction or in the turn, the others 15 m before it
+          test_junctions: [207, 562, 838, 1126, 2014]  # 18 left and 18 right turns of Town05
+    others:
+      next_turn_input: True  # the direction at the junction after the turn: left, right, straight on, or far away
+      turn_line:
+        after: 20  # m after the junction, where the drive ends
+        command_before: 5  # m before the junction
+        sideways: 2.5  # m/s2 in the bend, at the best speed
+        slowest: 12.0  # km/h
+        braking: 1.5  # m/s2
+        too_fast: 3.0  # a km/h above the best speed costs three times more than one below it
+
+model:
+  train_only_follow: False
+  train_only_turns: True
+
+start_from:
+  extra_log_std: 0.3  # 1.35 times the standard deviation, only for the two layers that learn
