@@ -30,8 +30,9 @@ I wrote the first version for [my thesis](thesis/End-To-End%20On-Policy%20Reinfo
 - **One pedal.** A single value goes from full brake to full throttle.
 - **One decision every 0.2 seconds.** The car holds the steering and the pedal in between, and the cameras draw only the images that the network uses.
 - **Difficult starts and recovery.** About half of the episodes start beside the lane and turned away from it, so that the car can learn to return.
-- **Training in stages.** The car first learns to drive in any lane, then to follow one lane, and then to change the lane on a signal. Each stage starts from the network of an earlier one.
+- **Training in stages.** The car first learns to drive in any lane, then to follow one lane, then to change the lane on a signal, and then to turn at junctions. Each stage starts from the network of an earlier one.
 - **Lane changes on a signal.** The network gets a signal for left or right between two junctions. In the training starts, the two sides take turns.
+- **A navigator for turns.** It chooses the lane before and after a turn, looks at the turn after this one, and explains its choice in one sentence. The reward gets the line of the turn, and the network gets both directions.
 - **One last layer for each task.** Five last layers with an optional hidden part share the image layers: follow or straight, left, right, change left and change right. Single layers can learn while the others are locked.
 - **A training loop for one computer.** It works with 16 GB of RAM and 6 GB of graphics memory, stops cleanly with Ctrl+C and continues from the newest save.
 - **Tests without the simulator.** They check the reward, the route, the images, the network inputs, the length of a decision and the choice of the newest save.
@@ -107,6 +108,13 @@ These settings of the v2 reward are optional:
 | `new_lane_after_line` | With `lane_change_share`: the old lane stops paying as soon as the centre of the car is in the new lane, also when the car comes back |
 | `change_heading` | With `lane_change_share`: from the signal until the centre of the car is in the new lane, the best heading is a lean to this lane. `cost`: for 180 degrees at each step, `look_ahead`: distance in meters of the point to drive to, `max_angle`: the largest lean in degrees |
 | `lane_heading` | With `one_lane`: the best heading is a lean back to the centre of the lane, with the same three settings as `change_heading`. Before the line of a lane change, `change_heading` counts instead |
+| `calm_steering` | With `one_lane`: near the centre of the lane and along it, the car pays for steering more or less than the bend needs. `cost`: for the square of the difference, `max_side` and `max_angle`: up to where this counts |
+| `bend_starts` | With `lane_starts`: share of the drives that start shortly before a sharp bend |
+| `signal_share` | With `lane_starts`: share of the drives that start with a signal for a lane change, left and right in turns |
+| `turn_drives` | Every drive is one turn. `sides`: left, right or also straight on, `meters_before`: from where to the junction, `later_share`: share of the starts in the turn, `own_ways`: half of the turns lead to the farthest lane, `test_junctions`: only for the test |
+| `turn_line` | With `turn_drives`: the lane of the car is a band around the line of the navigator, also inside the junction. `command_before`: how many meters before the junction the layer for the turn starts to drive. The other values set the best speed in the bend |
+| `next_turn_input` | With `turn_line`: the network also gets the direction at the junction after this one |
+| `line_input` | With `next_turn_input`: the network also gets the distance and the angle to the line, and where it is 5 m and 10 m ahead |
 | `other_lane_seconds`, `other_lane_penalty` | Time to come back from another lane of the same direction, and the cost at the end of the episode after that |
 | `lane_centre_cost` | Cost at each step at the edge of the lane, instead of 1. With 0, every place on the side of the road of the car pays the same |
 
@@ -142,11 +150,11 @@ The table above is the v2 reward. The settings `ppo_config_local_v4.yaml`, `v5` 
 | Stage | The car learns to | Settings | State |
 |---|---|---|---|
 | 1 | Drive in any lane, without other vehicles | `v18` | Trained |
-| 2 | Follow one lane between two junctions | `v25` | Trained. This is the current network for following a lane |
-| 3 | Change to the next lane on a signal | `v26` to `v34` | In progress. There is no finished network yet, and `v34` has not been trained |
-| 4 | Turn at junctions from the right lane | | Planned |
+| 2 | Follow one lane between two junctions | `v25`, `v35` and `v36` | Trained |
+| 3 | Change to the next lane on a signal, and drive on in it | `v26` to `v41` | Trained. The network of `v38` is the current one for following a lane and changing it |
+| 4 | Turn at junctions from the right lane and into the right lane | `v42` to `v47` | In progress. The left turns are in training with `v44`. `v45` to `v47` have not been trained |
 
-The first three stages use green traffic lights and no other vehicles. A stage starts with `--start-from` and the checkpoint of an earlier one.
+All stages use green traffic lights and no other vehicles. A stage starts with `--start-from` and the checkpoint of an earlier one.
 
 These settings in the `model` part of a settings file are optional:
 
@@ -157,6 +165,9 @@ These settings in the `model` part of a settings file are optional:
 | `train_only_signals` | With `signal_layers`: only the two last layers for a lane change learn to drive. The value network learns everything |
 | `train_only_follow` | With `signal_layers`: only the last layer that follows the lane learns to drive. The value network learns everything |
 | `signal_hidden_size` | With `signal_layers`: each last layer also has a hidden part of this size next to it, which adds 0 at the start |
+| `smooth_steering` | With `train_only_follow`: a part of the loss for the steps of the steering from one decision to the next |
+| `train_only_turns` | With `signal_layers`: only the last layers for a turn learn to drive, or only `"left"` or `"right"`. They start as copies of the ones for a lane change |
+| `junction_layers` | With `signal_layers`: a second network with its own image layers drives and learns inside the junctions. The first one is locked and drives everywhere else |
 
 ## Goals
 
@@ -248,7 +259,11 @@ The settings files are in `ppo_implementation/`:
 | `ppo_config_local_v38.yaml` | Optional: the layer that follows the lane learns to drive on after a lane change. All other layers that drive are locked. It builds on v36 |
 | `ppo_config_local_v39.yaml` | Optional: the layer that follows the lane learns to steer calmly near the centre of its lane. It builds on v38 |
 | `ppo_config_local_v40.yaml`, `v41` | Optional: the layer that follows the lane learns to steer smoothly, with a part of the loss for the steps of its steering from one decision to the next. They build on v38, and v41 has a smaller weight |
-| `ppo_config_local_v42.yaml`, `v43`, `v44`, `v45`, `v46`, `v47` | Optional: the fourth stage, left turns (v42 to v45) and then right turns (v46) at junctions. From v43 on, the layer for the turn starts at the junction and not 5 m before it. From v44 on, each round has 1,600 decisions. In v45 and v46, the network also gets the line of the navigator as numbers. In v47, a second network with its own picture layers learns to turn left, to turn right and to drive straight on together, only inside the junctions. It also learns to guess where its line is, and this guess never drives. A navigator (`ppo_navigator.py`) chooses the lane from the turn after this one, and gives the reward a line. It also draws curves to lanes that the map does not lead to. Only the layer for this turn learns to drive, and it starts as a copy of the one for a lane change. They build on v38 |
+| `ppo_config_local_v42.yaml` | Optional: the fourth stage, left turns at junctions. A navigator (`ppo_navigator.py`) chooses the lane from the turn after this one, and gives the reward a line. It also draws curves to lanes that the map does not lead to. Only the layer for left turns learns to drive, and it starts as a copy of the one for a lane change to the left. It builds on v38 |
+| `ppo_config_local_v43.yaml` | Optional: the same, where the layer for the turn starts to drive at the junction and not 5 m before it. It builds on v42 |
+| `ppo_config_local_v44.yaml` | Optional: left turns where the new layer starts at the junction from the first round on, every drive starts 10 to 15 m before it, and each round has 1,600 decisions. It builds on v42 |
+| `ppo_config_local_v45.yaml`, `v46` | Optional: left turns (v45) and then right turns (v46), where the network also gets the line of the navigator as numbers. They build on v43 |
+| `ppo_config_local_v47.yaml` | Optional: left, right and straight on together. A second network with its own image layers learns to drive inside the junctions. It also learns to guess where its line is, and this guess never drives. It builds on v43 |
 | `ppo_config_local_v2.yaml` | The v2 reward, the route and the added inputs, with one decision every 0.05 seconds. It builds on `ppo_config_local.yaml` |
 | `ppo_config_local.yaml` | Values for one computer with a small GPU: one simulator, one town (Town05), 30 other vehicles and a learning rate of 0.00005 |
 | `ppo_config.yaml` | The settings of the thesis, with five towns and 100 vehicles. This larger setup has not been tested yet with the current versions, and Town07 needs the additional maps of CARLA |
