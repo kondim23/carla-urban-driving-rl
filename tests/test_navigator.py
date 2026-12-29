@@ -1,0 +1,143 @@
+#!/usr/bin/env python
+
+"""Checks how the lanes of a turn are chosen. No simulator needed.
+
+Use:  python -m unittest tests.test_navigator
+"""
+import math
+import unittest
+
+import carla
+import numpy as np
+
+from ppo_implementation.ppo_navigator import (choose_numbers, get_lanes, get_line, get_needed_length, go_to_junction,
+                                              plan_turn)
+
+RADIUS = 10
+
+
+class FakeLane:
+    """
+    A road towards +x with a junction at x=50, where 'ways' lead to a new road: {lane before: [lanes after]}, all
+    numbered from the side of the turn. The new road has the next junction after 'length' meters.
+    """
+    lane_type = carla.LaneType.Driving
+    lane_width = 3.5
+
+    def __init__(self, town, part, number, s, target=None):
+        self.town, self.part, self.number, self.s, self.target = town, part, number, s, target
+        self.is_junction = part in ("way", "straight", "end")
+        self.road_id = {"before": 1, "after": 2}.get(part, 3)
+        self.lane_id = -number
+        sign = 1 if town["side"] == "right" else -1
+        angle = {"before": 0.0, "way": min(s / RADIUS, math.pi / 2), "after": math.pi / 2}.get(part, 0.0)
+        beside = 3.5 * (number - 1)
+        x, y = (s, -sign * beside) if part in ("before", "straight") else (
+            50 + RADIUS * math.sin(angle), sign * RADIUS * (1 - math.cos(angle)))
+        if part in ("after", "end"):
+            x, y = 50 + RADIUS + beside, sign * (RADIUS + s)
+        self.transform = carla.Transform(carla.Location(x=x, y=y), carla.Rotation(yaw=sign * math.degrees(angle)))
+
+    def make(self, part, number, s, target=None):
+        return FakeLane(self.town, part, number, s, target)
+
+    def next(self, distance):
+        s, town = self.s + distance, self.town
+        if self.part == "before" and s > 50:
+            return ([self.make("way", self.number, 1, target) for target in town["ways"].get(self.number, [])]
+                    + [self.make("straight", self.number, s)])
+        if self.part == "way" and s > RADIUS * math.pi / 2:
+            return [self.make("after", self.target, 0)]
+        if self.part == "after" and s > town["length"]:
+            return [self.make("end", self.number, s)]
+        return [] if self.part in ("straight", "end") and s > 200 else [self.make(self.part, self.number, s, self.target)]
+
+    def previous(self, distance):
+        return [self.make(self.part, self.number, self.s - distance)] if self.s >= distance else []
+
+    def get_beside(self, step):
+        number = self.number + step
+        total = self.town["before"] if self.part == "before" else self.town["after"]
+        return self.make(self.part, number, self.s) if 1 <= number <= total else None
+
+    def get_left_lane(self):
+        return self.get_beside(-1 if self.town["side"] == "left" else 1)
+
+    def get_right_lane(self):
+        return self.get_beside(1 if self.town["side"] == "left" else -1)
+
+
+def make_lane(side, before, after, ways, number=1, length=30):
+    return FakeLane(dict(side=side, before=before, after=after, ways=ways, length=length), "before", number, 20)
+
+
+class TestNumbers(unittest.TestCase):
+    def test_next_turn(self):
+        # turning lanes, lanes after, own lane, next turn: lane before and after. The next junction is near
+        cases = [(1, 2, 1, "right", (1, 2)), (1, 2, 1, "left", (1, 1)), (1, 2, 1, None, (1, 1)),
+                 (2, 3, 1, "right", (2, 3)), (2, 3, 2, "right", (2, 3)), (2, 3, 2, "left", (1, 1)),
+                 (2, 3, 2, None, (2, 2)), (2, 3, 2, "straight", (2, 2)), (2, 2, 1, "right", (2, 2)),
+                 (2, 1, 2, None, (1, 1)), (2, 1, 2, "right", (1, 1)), (3, 2, 3, "right", (2, 2))]
+        for turning, after, own, following, expected in cases:
+            with self.subTest(turning=turning, after=after, own=own, following=following):
+                self.assertEqual(choose_numbers(turning, after, own, following, "left", 15), expected)
+                mirrored = {"left": "right", "right": "left"}.get(following, following)
+                self.assertEqual(choose_numbers(turning, after, own, mirrored, "right", 15), expected)
+
+    def test_far(self):
+        """With enough road for the lane changes, the lane keeps its number"""
+        self.assertEqual([get_needed_length(n) for n in (0, 1, 2)], [0, 40, 60])
+        self.assertEqual(choose_numbers(1, 2, 1, "right", "left", 39), (1, 2))
+        self.assertEqual(choose_numbers(1, 2, 1, "right", "left", 40), (1, 1))
+        self.assertEqual(choose_numbers(1, 3, 1, "right", "left", 40), (1, 3))
+        self.assertEqual(choose_numbers(2, 3, 2, "left", "left", 40), (2, 2))
+
+
+class TestTurns(unittest.TestCase):
+    def test_lanes(self):
+        for side in ("left", "right"):
+            lane = make_lane(side, 3, 2, {1: [1]}, number=2)
+            self.assertEqual([other.number for other in get_lanes(lane, side)], [1, 2, 3])
+            self.assertEqual(go_to_junction(lane)[1], 30)
+
+    def test_free_choice(self):
+        """Two turning lanes and three after it: only the second one can choose"""
+        for side, other in (("left", "right"), ("right", "left")):
+            lane = make_lane(side, 3, 3, {1: [1], 2: [2, 3]}, number=1)
+            turn = plan_turn(lane, side, other)
+            self.assertEqual((turn.number_before, turn.number_after, turn.wanted), (2, 3, 3))
+            self.assertEqual((turn.changes_before, turn.changes_after), (1 if side == "left" else -1, 0))
+            self.assertTrue(turn.is_enough)
+            turn = plan_turn(lane, side, side)
+            self.assertEqual((turn.number_before, turn.number_after, turn.changes_before), (1, 1, 0))
+
+    def test_missing_way(self):
+        """The map only has the way to the nearest lane: a lane change after the junction, if there is enough road"""
+        turn = plan_turn(make_lane("left", 2, 2, {1: [1]}, length=30), "left", "right")
+        self.assertEqual((turn.number_after, turn.wanted, turn.changes_after, turn.is_enough), (1, 2, 0, False))
+        turn = plan_turn(make_lane("left", 2, 2, {1: [1]}, length=80), "left", "right")
+        self.assertEqual((turn.number_after, turn.wanted, turn.is_enough), (1, 1, True))
+        turn = plan_turn(make_lane("left", 1, 3, {1: [2]}, length=50), "left")  # against the rule: lane 1 to lane 2
+        self.assertEqual((turn.number_after, turn.wanted, turn.changes_after, turn.is_enough), (2, 1, -1, True))
+
+    def test_wrong_lane(self):
+        """From a lane that can't turn, the car first has to change to one that can"""
+        turn = plan_turn(make_lane("right", 3, 2, {1: [1]}, number=3), "right")
+        self.assertEqual((turn.number_before, turn.changes_before), (1, 2))
+        self.assertIsNone(plan_turn(make_lane("right", 3, 2, {1: [1]}), "left"))
+
+    def test_too_few_lanes(self):
+        turn = plan_turn(make_lane("right", 2, 1, {1: [1], 2: [1]}, number=2), "right")
+        self.assertEqual((turn.number_before, turn.number_after, turn.changes_before), (1, 1, 1))
+
+    def test_line(self):
+        for side, sign in (("left", -1), ("right", 1)):
+            line = get_line(plan_turn(make_lane(side, 2, 2, {1: [1]}), side))
+            steps = np.linalg.norm(np.diff(line, axis=0), axis=1)
+            self.assertTrue((steps > 0.2).all() and (steps < 1.5).all(), steps)
+            self.assertAlmostEqual(line[0][0], 40, places=3)
+            self.assertAlmostEqual(line[-1][1], sign * 25, places=3)
+
+
+if __name__ == "__main__":
+    unittest.main()
