@@ -435,6 +435,7 @@ class CarlaCore:
         self.signal_starts.clear()
         random.shuffle(spawn_points)
         random_start = hero_config.get("random_start") or {}
+        before_bend = False
         if random.random() < random_start.get("right_lane_starts", 0.0):
             spawn_points.sort(key=self.has_no_left_lane)  # False comes first. The rest stays shuffled
         if random_start.get("equal_lane_time", False):
@@ -445,13 +446,17 @@ class CarlaCore:
                     self.lane_starts = LaneStarts(self.map, wide_share=random_start.get("wide_road_starts"))
                 starts = [self.lane_starts.choose(kind) for _ in range(10)]  # the next one if there is no space
                 spawn_points = [start for start in starts if start is not None] or spawn_points
+                if random.random() < random_start.get("bend_starts", 0.0):
+                    starts = [self.lane_starts.choose_before_bend(kind) for _ in range(10)]
+                    before_bend = starts[0] is not None
+                    spawn_points = starts if before_bend else spawn_points
         if random.random() < random_start.get("turn_starts", 0.0):
             if self.turn_starts is None:
                 self.turn_starts = TurnStarts(self.map)
             start = self.turn_starts.choose()
             if start is not None:
                 spawn_points.insert(0, start)
-        if random_start.get("edge_starts") and random.random() < random_start["edge_starts"]:
+        if not before_bend and random_start.get("edge_starts") and random.random() < random_start["edge_starts"]:
             self.hero = self.spawn_at_edge()
             if self.hero is not None:
                 print("Hero spawned! Near the line on the " + self.edge_side)
@@ -462,7 +467,7 @@ class CarlaCore:
                 print("Hero spawned! Signal: " + self.signal_starts.side)
                 spawn_points = []
         later_signal = 1.0 if random_start.get("always_signal", False) else random_start.get("signal_share", 0.0)
-        if self.hero is None and random.random() < later_signal:
+        if self.hero is None and not before_bend and random.random() < later_signal:
             side = self.signal_starts.choose_side()
             starts = [self.signal_starts.choose_start(self.lane_starts, self.map, side, ROOM + FIRST_SIGNAL + 5)
                       for _ in range(10)]
@@ -474,7 +479,7 @@ class CarlaCore:
             self.hero = self.spawn_hero(next_spawn_point, hero_config.get("random_start"))
             if self.hero is not None:
                 self.no_left_lane = self.has_no_left_lane(next_spawn_point)
-                print("Hero spawned!")
+                print("Hero spawned!" + " Before a sharp bend" * before_bend)
                 break
             else:
                 print("Could not spawn hero, changing spawn point")

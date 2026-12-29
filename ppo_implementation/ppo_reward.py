@@ -40,6 +40,8 @@ GAMMA = 0.99  # the discount of the training
 MAX_OUTSIDE = 8.0  # m from the lane, or from the route: too far to come back
 OFF_ROUTE_LANES = 1.5  # lane widths. A wrong turn, or driving in another lane
 END_PENALTY = -100.0  # once, for each bad ending
+STEERING_PER_CURVATURE = 1.94  # measured: steering (-1 to 1) that follows a bend with a curvature of 1 per meter
+BEND_POINTS = 5.0  # m of the lane that tell how much the road bends
 
 
 def target_speed(gap):
@@ -60,7 +62,7 @@ class RewardV2:
                  all_ways=False, one_lane=False, other_lane_seconds=RECOVERY_STEPS * STEP_SECONDS,
                  other_lane_penalty=-END_PENALTY, same_lane=False, between_junctions=False, lane_change_share=None,
                  seconds_after_change=None, signal_off_at_line=False, new_lane_after_line=False,
-                 change_heading=None, lane_heading=None):
+                 change_heading=None, lane_heading=None, calm_steering=None):
         rules = rules or {}
         unknown = set(rules) - set(RULES)
         if unknown:
@@ -85,6 +87,9 @@ class RewardV2:
         self.lane_change_share = lane_change_share or 0.0
         self.change_heading = change_heading  # 'cost', 'look_ahead' and 'max_angle': the car should lean to the new lane
         self.lane_heading = lane_heading  # the same for a car beside the centre of its lane: it should lean back to it
+        # 'cost', 'max_side' (m) and 'max_angle' (degrees): near the centre of the lane and along it, the car should steer
+        # as the bend needs it. Everywhere else, and during a signal, it can steer freely
+        self.calm_steering = calm_steering
         self.new_lane_after_line = new_lane_after_line  # then the old lane does not pay any more
         self.signal_off_at_line = signal_off_at_line  # then the last layer that follows the lane drives in the new lane
         # with 'lane_change_share': the drive ends this long after a finished lane change. None: it goes on
@@ -378,6 +383,16 @@ class RewardV2:
             lean = self.green_area.get_lean_back(setting["look_ahead"], setting["max_angle"])
         return setting, lean
 
+    def get_calm_steering(self, steer, angle, lean):
+        """The cost of steering more or less than the bend needs. 'angle' and 'lean' in radians"""
+        setting, area = self.calm_steering, self.green_area
+        if setting is None or area.lane is None or getattr(area, "signal", None):
+            return 0.0
+        off_heading = math.degrees(abs(math.remainder(angle - (lean or 0.0), 2 * math.pi)))
+        if area.side > setting["max_side"] or off_heading > setting["max_angle"]:
+            return 0.0
+        return -setting["cost"] * (steer - STEERING_PER_CURVATURE * area.get_curvature(BEND_POINTS)) ** 2
+
     def compute(self, core, speed, steer, collision, off_road, idle, falling, time_limit=False,
                 is_idling=False):
         """
@@ -400,7 +415,7 @@ class RewardV2:
         terms = dict.fromkeys(
             ("distance", "speed", "heading", "wrong_way", "steering", "lane_centre", "outside",
              "returning", "missed_turn", "turn_bonus", "speed_change", "idling", "driving",
-             "end"), 0.0)
+             "calm_steering", "end"), 0.0)
         if self.green_area is not None:
             terms["distance"] = self.green_area.progress
         elif self.route is not None:
@@ -455,6 +470,8 @@ class RewardV2:
                 if lean is not None:
                     off = math.remainder(angle - lean, 2 * math.pi)
                     terms["heading"] = -setting["cost"] * abs(off) / math.pi
+                if not is_outside:
+                    terms["calm_steering"] = self.get_calm_steering(steer, angle, lean)
                 if np.dot(heading, lane) < 0:
                     terms["wrong_way"] = -0.5
                 elif abs(math.sin(angle)) > 0.4 and steer * math.sin(angle) >= 0:

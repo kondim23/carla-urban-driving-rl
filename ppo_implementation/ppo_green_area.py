@@ -221,6 +221,14 @@ class OneLaneArea(GreenArea):
         angle = min(math.atan2(self.side, look_ahead), math.radians(max_angle))
         return -angle if is_right else angle
 
+    def get_curvature(self, length):
+        """How much the lane bends (radians per meter) in the next 'length' meters, positive to the right"""
+        following = [lane for lane in self.lane.next(length) if not lane.is_junction]
+        if not following:
+            return 0.0
+        turn = math.radians(following[0].transform.rotation.yaw - self.lane.transform.rotation.yaw)
+        return math.remainder(turn, 2 * math.pi) / length
+
     @staticmethod
     def get_distance(waypoint, position):
         return float(np.linalg.norm(flat(waypoint.transform.location) - position))

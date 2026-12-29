@@ -64,6 +64,7 @@ ALL_LAYERS = load("ppo_config_local_v35.yaml")
 LEAN_BACK = load("ppo_config_local_v36.yaml")
 MORE_RANDOM = load("ppo_config_local_v37.yaml")
 DRIVE_ON = load("ppo_config_local_v38.yaml")
+CALM = load("ppo_config_local_v39.yaml")
 
 
 class TestSettings(unittest.TestCase):
@@ -880,6 +881,41 @@ class TestLaneStarts(unittest.TestCase):
         self.assertNotIn("wide_road_starts", BETWEEN["env_config"]["experiment"]["hero"]["random_start"])
 
 
+class TestBendStarts(unittest.TestCase):
+    """Some drives start shortly before a sharp bend"""
+
+    @staticmethod
+    def get_road(degrees, place=60, length=130):
+        """A road that turns by this many degrees within 10 m, from 'place' meters on"""
+        return [SimpleNamespace(x=x, transform=SimpleNamespace(rotation=SimpleNamespace(
+            yaw=(175 + degrees * min(max(x - place, 0), 10) / 10 + 180) % 360 - 180))) for x in range(length)]
+
+    def test_places(self):
+        get = lambda *road: [point.x for point in LaneStarts.get_points_before_bend(self.get_road(*road))]
+        for degrees in (34, -34, 21):  # to both sides, also over 180 degrees
+            self.assertEqual(get(degrees), list(range(15, 46)))
+        self.assertEqual(get(34, 20), [3, 4, 5])
+        self.assertEqual((get(34, 5), get(12), get(0), get(34, 5, 8)), ([], [], [], []))
+
+    def test_choose(self):
+        starts = LaneStarts(SimpleNamespace(get_topology=lambda: []))
+        starts.sharp_bends[True] = [[1, 2], [3]]
+        with mock.patch.object(LaneStarts, "get_start", staticmethod(lambda point: point)):
+            self.assertEqual({starts.choose_before_bend(True) for _ in range(100)}, {1, 2, 3})
+            self.assertIsNone(starts.choose_before_bend(False))
+
+    def test_settings(self):
+        """Only the starts at a bend, the calm steering and the start of the training differ from v38"""
+        new, old = copy.deepcopy(CALM), copy.deepcopy(DRIVE_ON)
+        self.assertEqual(new["env_config"]["experiment"]["hero"]["random_start"].pop("bend_starts"), 0.12)
+        self.assertEqual(new["env_config"]["experiment"]["others"].pop("calm_steering"),
+                         {"cost": 20.0, "max_side": 0.5, "max_angle": 5.0})
+        self.assertEqual(new.pop("start_from")["extra_log_std"], 0.0)
+        old.pop("start_from")
+        self.assertEqual(new, old)
+        self.assertTrue(PPOExperiment(CALM["env_config"]["experiment"]).reward_v2.calm_steering)
+
+
 class TestLaneChange(unittest.TestCase):
     """A signal asks the car to move from its lane to the one next to it. The junction is at x=100"""
 
@@ -1545,6 +1581,63 @@ class TestLaneHeading(unittest.TestCase):
         lean = math.degrees(math.atan2(1.0, 8.0))
         for side in ("left", "right"):
             self.assertAlmostEqual(get(settings, side, 2.5, lean, crossed=True)["heading"], 0.0, places=4)
+
+
+class TestCalmSteering(unittest.TestCase):
+    """Near the centre of the lane, the car should steer as the bend needs it"""
+
+    SETTING = {"cost": 20.0, "max_side": 0.5, "max_angle": 5.0}
+
+    def get_cost(self, steer, side=0.0, degrees=0.0, bend=0.0, lean=None, **area):
+        reward = PPOExperiment(LEAN_BACK["env_config"]["experiment"]).reward_v2
+        reward.calm_steering = self.SETTING
+        reward.green_area = SimpleNamespace(**{"lane": True, "side": side, "get_curvature": lambda length: bend, **area})
+        return reward.get_calm_steering(steer, math.radians(degrees), lean)
+
+    def test_settings(self):
+        settings = copy.deepcopy(LEAN_BACK)["env_config"]["experiment"]
+        self.assertIsNone(PPOExperiment(settings).reward_v2.calm_steering)
+        settings["others"]["calm_steering"] = self.SETTING
+        self.assertEqual(PPOExperiment(settings).reward_v2.calm_steering, self.SETTING)
+        del settings["others"]["lane_heading"]
+        settings["others"].update(one_lane=False, between_junctions=False)
+        with self.assertRaises(ValueError):
+            PPOExperiment(settings)
+
+    def test_cost(self):
+        self.assertEqual(self.get_cost(0.0), 0.0)
+        self.assertAlmostEqual(self.get_cost(0.1), -0.2)
+        self.assertAlmostEqual(self.get_cost(-0.1), -0.2)
+        self.assertAlmostEqual(self.get_cost(0.0388, bend=0.02), 0.0)  # as much as a bend to the right needs
+        self.assertAlmostEqual(self.get_cost(-0.0388, bend=0.02), -20 * 0.0776 ** 2)
+
+    def test_free_places(self):
+        """No cost to catch the car, during a signal or inside a junction"""
+        for place in ({"side": 0.6}, {"degrees": 6.0}, {"degrees": -6.0}, {"signal": "left"}, {"lane": None},
+                      {"degrees": 0.0, "lean": math.radians(6.0)}):
+            self.assertEqual(self.get_cost(0.5, **place), 0.0, place)
+        self.assertLess(self.get_cost(0.5, degrees=6.0, lean=math.radians(3.0)), 0.0)
+
+    def test_only_this_part(self):
+        """All other parts of the reward stay the same, and without the setting this one is 0"""
+        new = copy.deepcopy(LEAN_BACK)
+        new["env_config"]["experiment"]["others"]["calm_steering"] = self.SETTING
+        with mock.patch.object(OneLaneArea, "get_curvature", lambda area, length: 0.05):
+            for y in (0.0, 0.3, 1.0):
+                costly, usual = (TestLaneHeading.get_terms(settings, y, 0.0) for settings in (new, LEAN_BACK))
+                self.assertEqual(usual["calm_steering"], 0.0)
+                self.assertAlmostEqual(costly["calm_steering"], 0.0 if y > 0.5 else -20 * 0.097 ** 2)
+                self.assertEqual({**costly, "calm_steering": 0}, {**usual, "calm_steering": 0})
+
+    def test_curvature(self):
+        area = OneLaneArea(StraightRoad(), carla.Location(x=5, y=0), between_junctions=True)
+        point = lambda yaw, is_junction=False: SimpleNamespace(
+            transform=carla.Transform(carla.Location(), carla.Rotation(yaw=yaw)), is_junction=is_junction)
+        for before, after, degrees in ((0, 10, 10), (175, -175, 10), (-175, 175, -10), (350, 0, 10)):
+            area.lane = SimpleNamespace(transform=point(before).transform, next=lambda length: [point(after)])
+            self.assertAlmostEqual(area.get_curvature(5.0), math.radians(degrees) / 5, places=5)
+        area.lane.next = lambda length: [point(40, True)]
+        self.assertEqual(area.get_curvature(5.0), 0.0)
 
 
 class TestDeepLayers(unittest.TestCase):

@@ -2,6 +2,7 @@
 
 """Start points between two junctions, on roads with more than one lane in the direction of the car"""
 
+import math
 import random
 
 import carla
@@ -10,6 +11,8 @@ LONGEST = 400  # points of 1 m. More than a car drives in one episode
 NEAR = (3, 10)  # m after the junction, where most drives start
 BEFORE_END = 25  # m that are always left
 HEIGHT = 0.5  # m above the road
+SHARP_BEND = 20.0  # degrees within 10 m
+BEFORE_BEND = (15, 45)  # m before the sharpest place of a road
 EDGE_DISTANCE = (1.0, 1.7)  # m from the centre of the lane. The line is at 1.75 m on most roads
 EDGE_ANGLE = (-5, 20)  # degrees towards the centre
 EDGE_SPEED = (5, 20)  # km/h
@@ -20,6 +23,7 @@ class LaneStarts:
         self.wide_share = wide_share  # of the starts on roads with three or more lanes. None: each lane equally often
         self.near_share = near_share  # of the starts shortly after a junction. The others are anywhere on the road
         self.lanes = {True: [], False: []}  # without and with another lane to the left: the points of each lane
+        self.sharp_bends = {True: [], False: []}  # of the roads with a sharp bend: the points where a drive can start
         found = set()
         for before, first in map_.get_topology():
             key = (first.road_id, first.section_id, first.lane_id)
@@ -32,6 +36,19 @@ class LaneStarts:
             points = self.get_points(first)
             if (has_left or has_right) and len(points) >= shortest:
                 self.lanes[not has_left].append(points)
+                before_bend = self.get_points_before_bend(points)
+                if before_bend:
+                    self.sharp_bends[not has_left].append(before_bend)
+
+    @staticmethod
+    def get_points_before_bend(points):
+        """The points shortly before the sharpest place of a lane. None of them if there is no sharp bend"""
+        yaws = [point.transform.rotation.yaw for point in points]
+        turns = [abs(math.remainder(after - before, 360)) for before, after in zip(yaws, yaws[10:])]
+        if not turns or max(turns) < SHARP_BEND:
+            return []
+        place = turns.index(max(turns))
+        return points[max(NEAR[0], place - BEFORE_BEND[1]):max(0, place - BEFORE_BEND[0] + 1)]
 
     @classmethod
     def is_wide(cls, lane):
@@ -71,6 +88,11 @@ class LaneStarts:
         points = random.choice(lanes)  # not more often on long roads, where the drives already take longer
         last = NEAR[1] if random.random() < self.near_share else len(points) - BEFORE_END
         return self.get_start(points[random.randint(NEAR[0], last)])
+
+    def choose_before_bend(self, no_left_lane):
+        """A start point shortly before a sharp bend in this kind of lane, or None"""
+        lanes = self.sharp_bends[no_left_lane]
+        return self.get_start(random.choice(random.choice(lanes))) if lanes else None
 
     def choose_at_edge(self, map_, side):
         """A start point with another lane on this side, or None"""

@@ -1,0 +1,20 @@
+# Local settings for a third part of the third stage: the layer that follows the lane learns to steer calmly. Near the
+# centre of its lane and along it, the car pays for steering more or less than the bend needs. Beside the centre, at a
+# larger angle and during a signal it can steer freely, so that it can still catch itself. Some more drives start shortly
+# before a sharp bend. The rest is the same as in ppo_config_local_v38.yaml. Start it from a network of the second part
+# with --start-from
+base: "ppo_config_local_v38.yaml"
+
+env_config:
+  experiment:
+    hero:
+      random_start:
+        bend_starts: 0.12  # of all drives
+    others:
+      calm_steering:
+        cost: 20.0  # for the square of the steering (-1 to 1) that is too much or too little, at each step
+        max_side: 0.5  # m from the centre of the lane
+        max_angle: 5.0  # degrees from the best heading
+
+start_from:
+  extra_log_std: 0.0
