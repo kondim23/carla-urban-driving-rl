@@ -1,8 +1,10 @@
-# Local settings for the fourth stage: turns at junctions. Every drive is one turn, left and right in turns, on the line of
-# the navigator. Only the two last layers for a turn learn to drive. They start as copies of the ones for a lane change to
-# the same side. The network gets the direction 5 m before the junction, until its end. Before and after the turn, the locked
-# layer that follows the lane drives. The turns at five junctions are only for the test. Start it from a network of
-# ppo_config_local_v38.yaml with --start-from. The input for the junction after the turn is new, and its weights start at 0
+# Local settings for the fourth stage: left turns at junctions. Every drive is one turn on the line of the navigator. Half of
+# the drives lead to the nearest lane of the new road and half to the farthest one. The direction at the junction after the
+# turn is a new input and tells which lane. Its weights start at 0. Only the last layer for left turns learns to drive. It
+# starts as a copy of the one for a lane change to the left. The network gets both directions from 5 m before the junction to
+# its end. Before and after the turn, the locked layer that follows the lane drives. The turns at five junctions are only for
+# the test. Start it from a network of
+# ppo_config_local_v38.yaml with --start-from
 base: "ppo_config_local_v38.yaml"
 
 env_config:
@@ -14,6 +16,9 @@ env_config:
         signal_share: 0.0
         turn_drives:
           later_share: 0.5  # of the drives start 5 m before the junction or in the turn, the others 15 m before it
+          sides: ["left"]
+          own_ways: True  # half of the drives lead to the farthest lane of the new road, on a curve of the navigator
+          blocked_ways: [[41, 2]]  # road and lane where this curve touches the pavement
           test_junctions: [207, 562, 838, 1126, 2014]  # 18 left and 18 right turns of Town05
     others:
       next_turn_input: True  # the direction at the junction after the turn: left, right, straight on, or far away
@@ -27,7 +32,7 @@ env_config:
 
 model:
   train_only_follow: False
-  train_only_turns: True
+  train_only_turns: "left"
 
 start_from:
-  extra_log_std: 0.3  # 1.35 times the standard deviation, only for the two layers that learn
+  extra_log_std: 0.3  # 1.35 times the standard deviation, only for the layer that learns

@@ -15,10 +15,11 @@ from ppo_implementation.ppo_route import COMMANDS
 def get_signal_rows(batch, signal=True):
     """
     The decisions with a signal for a lane change (or without one) that count for the training. With "turns": the ones
-    with the direction left or right
+    with the direction left or right. With "left" or "right": only this one
     """
-    if signal == "turns":
-        rows = sum(batch[Columns.OBS]["command"][:, COMMANDS.index(side)] for side in ("left", "right")) > 0
+    if signal in ("turns", "left", "right"):
+        sides = ("left", "right") if signal == "turns" else (signal,)
+        rows = sum(batch[Columns.OBS]["command"][:, COMMANDS.index(side)] for side in sides) > 0
     else:
         rows = (batch[Columns.OBS]["lane_change"].sum(1) > 0) == signal
     return rows & batch[Columns.LOSS_MASK] if Columns.LOSS_MASK in batch else rows
@@ -71,7 +72,7 @@ class CustomPPOLearner(PPOTorchLearner):
     @staticmethod
     def get_rows(module):
         """Which decisions the layers that learn have driven, see get_signal_rows()"""
-        return "turns" if module.train_only_turns else module.train_only_signals
+        return "turns" if module.train_only_turns is True else module.train_only_turns or module.train_only_signals
 
     def get_policy_config(self, module_id, config):
         """The same settings without the value loss of RLlib. Copying them is slow, so it is done once"""

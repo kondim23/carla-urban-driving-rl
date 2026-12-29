@@ -65,6 +65,16 @@ def start_from(algorithm, network, kl_factor, extra_log_std=0.0):
         kl_factor, extra_log_std), flush=True)
 
 
+def tell_rounds(algorithm):
+    """The start points can depend on the rounds of the training until now, see ppo_turn_drives.py"""
+    rounds = algorithm.iteration
+
+    def tell(runner):
+        for env in runner.env.unwrapped.envs:
+            env.unwrapped.core.rounds = rounds
+    algorithm.env_runner_group.foreach_env_runner(tell)
+
+
 def run_local(config, directory, checkpoint, stop, keep_checkpoints, network_frequency, start=None):
     """
     stop: the training ends when one of these results is reached, for example {"training_iteration": 25}
@@ -87,6 +97,7 @@ def run_local(config, directory, checkpoint, stop, keep_checkpoints, network_fre
             logger.log_trial_start(run)
 
         while True:
+            tell_rounds(algorithm)
             result = algorithm.train()
             iteration = result["training_iteration"]
             if (iteration - 1) % network_frequency == 0:

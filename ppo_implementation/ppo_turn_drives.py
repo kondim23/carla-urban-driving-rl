@@ -3,6 +3,9 @@
 """
 The turns of a map as starts for the training, left and right in turns. A drive starts on the road before the junction, or
 already in the turn. The turns at some junctions are only for the test, so that it shows places that are new to the car.
+
+With 'own_ways', half of the drives lead to the nearest lane of the new road and half to the farthest one, on a curve of
+the navigator. The next turn tells which one, see ppo_navigator.py. The same turn is driven to both lanes.
 """
 
 import random
@@ -14,6 +17,7 @@ from ppo_implementation.ppo_lane_starts import LaneStarts
 from ppo_implementation.ppo_navigator import OTHER_SIDE, get_line_points, get_next_turns, go_to_junction, plan_turn
 
 BEFORE = 15  # m before the junction
+FIRST_PLACE = 0.5  # share of the way through the junction, see 'backward_rounds'
 LAST_PLACE = 0.8  # share of the way through the junction, for the starts in the turn
 MAX_SIDE = 0.5  # m beside the line
 MAX_ANGLE = 5.0  # degrees
@@ -21,16 +25,26 @@ SPEED = 10.0, 18.0  # km/h
 
 
 class TurnDrives:
-    def __init__(self, map_, test_junctions=(), later_share=0.5, command_before=5):
+    def __init__(self, map_, test_junctions=(), later_share=0.5, command_before=5, own_ways=False,
+                 blocked_ways=(), sides=("left", "right"), backward_rounds=None):
         """
         'test_junctions': their turns are not for the training. 'later_share': of the drives that start between
-        'command_before' meters before the junction and LAST_PLACE
+        'command_before' meters before the junction and LAST_PLACE. 'blocked_ways': [road, lane] before the junction, where
+        the own way touches something that the map does not know, for example a kerb.
+        'sides': of the drives, in turns. 'backward_rounds': two rounds of the training. Until the first one, all drives start
+        between FIRST_PLACE and LAST_PLACE of the way through the junction. From there on the earliest start moves back
+        evenly, until it is 15 m before the junction in the second round. After it, 'later_share' counts
         """
         self.later_share = later_share
         self.command_before = command_before
         self.turns = {"left": [], "right": []}
         self.test_turns = {"left": [], "right": []}
-        self.last_side = random.choice(list(self.turns))
+        self.map = map_ if own_ways else None
+        self.farther = {}  # with 'own_ways': the same turn to the farthest lane, by the lane before the junction and side
+        self.sides = list(sides)
+        self.last_side = random.choice(self.sides)
+        self.backward_rounds = backward_rounds
+        self.to_farther = {side: random.random() < 0.5 for side in self.turns}  # the last drive to this side
         for lane in self.get_last_points(map_):
             for side in self.turns:
                 turn = plan_turn(lane, side)
@@ -38,6 +52,14 @@ class TurnDrives:
                     continue
                 is_test = turn.way[0].get_junction().id in test_junctions
                 (self.test_turns if is_test else self.turns)[side].append(turn)
+                if own_ways and turn.num_after > 1 and [lane.road_id, lane.lane_id] not in [list(way) for way in blocked_ways]:
+                    farther = plan_turn(lane, side, OTHER_SIDE[side], map_=map_, is_near=True)
+                    if farther.number_after == farther.wanted:
+                        self.farther[self.get_key(turn)] = farther
+
+    @staticmethod
+    def get_key(turn):
+        return turn.before.road_id, turn.before.lane_id, turn.side
 
     @staticmethod
     def get_last_points(map_):
@@ -54,20 +76,46 @@ class TurnDrives:
     def get_length_before(turn):
         return len(get_line_points(turn, BEFORE, 0)) - len(turn.way) - 2
 
-    def choose(self):
-        """A turn of the training and the meters from the junction to its start, negative before it. None without turns"""
-        self.last_side = OTHER_SIDE[self.last_side]
+    def get_earliest(self, length, rounds):
+        """The earliest start after these rounds of the training, in meters from the junction. None after the last step"""
+        if self.backward_rounds is None or rounds >= self.backward_rounds[1]:
+            return None
+        first, last = self.backward_rounds
+        share = max(0.0, (rounds - first) / (last - first))
+        return (1 - share) * FIRST_PLACE * length - share * BEFORE
+
+    def choose(self, rounds=0):
+        """
+        A turn of the training and the meters from the junction to its start, negative before it. None without turns.
+        'rounds': of the training until now
+        """
+        self.last_side = self.sides[(self.sides.index(self.last_side) + 1) % len(self.sides)]
         if not self.turns[self.last_side]:
             return None
-        turn = self.add_next_turn(random.choice(self.turns[self.last_side]))
+        turns = self.turns[self.last_side]
+        self.to_farther[self.last_side] = not self.to_farther[self.last_side]
+        if self.map is not None and self.to_farther[self.last_side]:
+            turns = [self.farther[self.get_key(turn)] for turn in turns if self.get_key(turn) in self.farther] or turns
+        turn = random.choice(turns)
+        if turn.next_turn == "far":  # not planned with a next turn yet
+            turn = self.add_next_turn(turn)
+        earliest = self.get_earliest(len(turn.way), rounds)
+        if earliest is not None:
+            return turn, random.uniform(earliest, LAST_PLACE * len(turn.way))
         if random.random() < self.later_share:
             return turn, random.uniform(-self.command_before, LAST_PLACE * len(turn.way))
         return turn, -BEFORE
 
-    @staticmethod
-    def add_next_turn(turn, next_turn=None):
-        """The same turn, planned with one of the directions that the map allows at the junction after it"""
-        return plan_turn(turn.before, turn.side, next_turn or random.choice(get_next_turns(turn)))
+    def add_next_turn(self, turn, next_turn=None, choose=random.choice):
+        """
+        The same turn, planned with one of the directions that the map allows at the junction after it. With 'own_ways'
+        only the ones that lead to the nearest lane
+        """
+        names = get_next_turns(turn)
+        if self.map is not None:
+            names = [name for name in names if name != OTHER_SIDE[turn.side]] or ["straight"]
+        next_turn = next_turn or choose(names)
+        return plan_turn(turn.before, turn.side, next_turn, is_near=next_turn != "far")
 
     @staticmethod
     def get_start(turn, place, exact=False):

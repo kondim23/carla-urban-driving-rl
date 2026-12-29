@@ -12,8 +12,9 @@ from unittest import mock
 import carla
 import numpy as np
 
-from ppo_implementation.ppo_navigator import (choose_numbers, get_lanes, get_line, get_needed_length,
-                                              get_next_turns, explain, go_to_junction,
+from ppo_implementation.ppo_navigator import (choose_numbers, get_even_points, get_lanes, get_line,
+                                              get_needed_length,
+                                              get_next_turns, get_smallest_radius, explain, go_to_junction,
                                               plan_turn)
 
 RADIUS = 10
@@ -88,12 +89,12 @@ class TestNumbers(unittest.TestCase):
                 self.assertEqual(choose_numbers(turning, after, own, mirrored, "right", 15), expected)
 
     def test_far(self):
-        """With enough road for the lane changes, the lane keeps its number"""
+        """The next turn only counts if its junction is near, so that its direction always tells the lane"""
         self.assertEqual([get_needed_length(n) for n in (0, 1, 2)], [0, 40, 60])
-        self.assertEqual(choose_numbers(1, 2, 1, "right", "left", 39), (1, 2))
-        self.assertEqual(choose_numbers(1, 2, 1, "right", "left", 40), (1, 1))
-        self.assertEqual(choose_numbers(1, 3, 1, "right", "left", 40), (1, 3))
-        self.assertEqual(choose_numbers(2, 3, 2, "left", "left", 40), (2, 2))
+        for length, lane in ((15, 2), (80, 2), (81, 1)):
+            self.assertEqual(choose_numbers(1, 2, 1, "right", "left", length), (1, lane))
+            same = 1 if length <= 80 else 2
+            self.assertEqual(choose_numbers(2, 2, 2, "left", "left", length), (same, same))
 
 
 class TestTurns(unittest.TestCase):
@@ -118,7 +119,7 @@ class TestTurns(unittest.TestCase):
         """The map only has the way to the nearest lane: a lane change after the junction, if there is enough road"""
         turn = plan_turn(make_lane("left", 2, 2, {1: [1]}, length=30), "left", "right")
         self.assertEqual((turn.number_after, turn.wanted, turn.changes_after, turn.is_enough), (1, 2, 0, False))
-        turn = plan_turn(make_lane("left", 2, 2, {1: [1]}, length=80), "left", "right")
+        turn = plan_turn(make_lane("left", 2, 2, {1: [1]}, length=90), "left", "right")
         self.assertEqual((turn.number_after, turn.wanted, turn.is_enough), (1, 1, True))
         turn = plan_turn(make_lane("left", 1, 3, {1: [2]}, length=50), "left")  # against the rule: lane 1 to lane 2
         self.assertEqual((turn.number_after, turn.wanted, turn.changes_after, turn.is_enough), (2, 1, -1, True))
@@ -140,6 +141,39 @@ class TestTurns(unittest.TestCase):
             self.assertTrue((steps > 0.2).all() and (steps < 1.5).all(), steps)
             self.assertAlmostEqual(line[0][0], 40, places=3)
             self.assertAlmostEqual(line[-1][1], sign * 25, places=3)
+
+
+class Plane:
+    """Lanes everywhere, or nowhere beyond the given y"""
+    def __init__(self, junction, limit=1000):
+        self.junction, self.limit = junction, limit
+
+    def get_waypoint(self, location, lane_type=None):
+        place = carla.Location(x=location.x, y=max(-self.limit, location.y))
+        return SimpleNamespace(transform=carla.Transform(place), lane_width=3.5, is_junction=True, get_junction=lambda: self.junction)
+
+
+class TestOwnWay(unittest.TestCase):
+    def plan(self, limit=1000, **options):
+        junction = SimpleNamespace(id=5)
+        with mock.patch.object(FakeLane, "get_junction", lambda lane: junction, create=True):
+            return plan_turn(make_lane("left", 1, 2, {1: [1]}, **options), "left", "right", map_=Plane(junction, limit))
+
+    def test_way(self):
+        turn = self.plan()
+        self.assertEqual((turn.number_after, turn.wanted, turn.changes_after, turn.is_enough), (2, 2, 0, True))
+        line = get_line(turn)
+        steps = np.linalg.norm(np.diff(line, axis=0), axis=1)
+        self.assertTrue((steps > 0.2).all() and (steps < 1.7).all(), steps)
+        self.assertAlmostEqual(line[-1][0], 50 + RADIUS + 3.5, places=3)  # the second lane
+        yaw = [point.transform.rotation.yaw for point in turn.way]
+        self.assertTrue(-15 < yaw[0] <= 0 and -91 < yaw[-1] < -75)
+        self.assertGreaterEqual(get_smallest_radius(get_even_points(line, 0.5)), 0.95 * RADIUS)
+        self.assertTrue(all(point.is_junction for point in turn.way) and not turn.after.is_junction)
+
+    def test_only_if_needed(self):
+        self.assertEqual(self.plan(length=90).number_after, 1)  # far away
+        self.assertEqual(self.plan(limit=2).number_after, 1)  # the curve leaves the lanes
 
 
 class TestNextTurn(unittest.TestCase):

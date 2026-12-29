@@ -243,17 +243,21 @@ class PPOModel(TorchRLModule, InferenceOnlyAPI, ValueFunctionAPI):
         # only in the one that follows the lane. The value network does not drive, and learns everything
         self.train_only_signals = self.model_config.get("train_only_signals", False)
         self.train_only_follow = self.model_config.get("train_only_follow", False)
-        self.train_only_turns = self.model_config.get("train_only_turns", False)  # see copy_changes_to_turns()
-        self.locks_images = self.train_only_signals or self.train_only_follow or self.train_only_turns
+        # True, or "left" or "right" for only one of the two layers. See copy_changes_to_turns()
+        self.train_only_turns = self.model_config.get("train_only_turns", False)
+        if self.train_only_turns not in (False, True, "left", "right"):
+            raise ValueError("Unknown 'train_only_turns': {}".format(self.train_only_turns))
+        self.locks_images = bool(self.train_only_signals or self.train_only_follow or self.train_only_turns)
         if self.locks_images:
             if not self.model_config.get("signal_layers", False) or self.mirror_loss:
                 raise ValueError("'train_only_...' needs 'signal_layers', without 'mirror_loss'")
-            if self.train_only_signals + self.train_only_follow + self.train_only_turns > 1:
+            if self.train_only_signals + self.train_only_follow + bool(self.train_only_turns) > 1:
                 raise ValueError("Choose one of 'train_only_signals', 'train_only_follow' and 'train_only_turns'")
             if self.train_only_turns and any(name in layers for name in ("extra_layer", "joint_layers")):
                 raise ValueError("'train_only_turns' does not work with 'extra_layer' or 'joint_layers'")
             learning = (("change left", "change right") if self.train_only_signals
-                        else ("left", "right") if self.train_only_turns else ("follow or straight",))
+                        else ("left", "right") if self.train_only_turns is True
+                        else (self.train_only_turns,) if self.train_only_turns else ("follow or straight",))
             for name, weights in self.policy_net.named_parameters():
                 weights.requires_grad_(name.startswith(tuple(
                     "outputs.{}.".format(ALL_LAYERS.index(layer)) for layer in learning)))

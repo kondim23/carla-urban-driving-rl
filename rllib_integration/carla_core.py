@@ -94,6 +94,7 @@ class CarlaCore:
         self.lane_starts = None
         self.signal_starts = None
         self.turn_drives = None
+        self.rounds = 0  # of the training until now, see ppo_local_run.py
         self.turn = None  # of this drive, planned by ppo_navigator.py. Only for 'turn_line'
         self.edge_side = "left"  # of the last start near the line
         self.dynamic_weather = False
@@ -381,7 +382,7 @@ class CarlaCore:
         if self.turn_drives is None:
             self.turn_drives = TurnDrives(self.map, **settings)
         for _ in range(10):
-            choice = self.turn_drives.choose()
+            choice = self.turn_drives.choose(self.rounds)
             if choice is None:
                 continue  # no turns to this side
             turn, place = choice

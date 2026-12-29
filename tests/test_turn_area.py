@@ -20,7 +20,7 @@ from ppo_implementation.ppo_green_area import GreenArea
 from ppo_implementation.ppo_model import ALL_LAYERS
 from ppo_implementation.ppo_navigator import plan_turn
 from ppo_implementation.ppo_reward import RewardV2
-from ppo_implementation.ppo_trainer import SignalAdvantages, get_signal_rows
+from ppo_implementation.ppo_trainer import CustomPPOLearner, SignalAdvantages, get_signal_rows
 from ppo_implementation.ppo_turn_area import TurnArea
 from ppo_implementation.ppo_turn_drives import TurnDrives
 from tests.driving import load
@@ -28,7 +28,12 @@ from tests.test_navigator import make_lane
 from tests.test_stages import TestNewInputs, TestSignalLayers
 
 DRIVE_ON = load("ppo_config_local_v38.yaml")
-TURNS = load("ppo_config_local_v42.yaml")
+LEFT = load("ppo_config_local_v42.yaml")
+RIGHT = copy.deepcopy(LEFT)  # the same for the other side
+RIGHT["env_config"]["experiment"]["hero"]["random_start"]["turn_drives"]["sides"] = ["right"]
+RIGHT["model"]["train_only_turns"] = "right"
+TURNS = copy.deepcopy(LEFT)
+TURNS["model"]["train_only_turns"] = True
 
 
 def start_area(area, map_, location):
@@ -145,17 +150,19 @@ class TestTurnDrives(unittest.TestCase):
         """Two junctions with one turn to each side"""
         lanes = {(number, side): make_lane(side, 1, 2, {1: [1]}) for number in (7, 8) for side in ("left", "right")}
 
-        def plan(lane, side, next_side=None):
+        def plan(lane, side, next_side=None, map_=None, is_near=False):
             number, own = next(key for key, value in lanes.items() if value is lane)
             if side != own:
                 return None
-            turn = plan_turn(lane, side, next_side)
+            turn = plan_turn(lane, side, next_side, is_near=is_near)
+            if map_ is not None:
+                turn = turn._replace(number_after=turn.wanted)  # as if it had an own way
             turn.way[0].get_junction = lambda: SimpleNamespace(id=number)
             return turn._replace(before=lane)
         with mock.patch.object(TurnDrives, "get_last_points", staticmethod(lambda map_: list(lanes.values()))), \
                 mock.patch("ppo_implementation.ppo_turn_drives.plan_turn", plan), \
                 mock.patch.object(TurnDrives, "get_length_before", staticmethod(lambda turn: 15)):
-            drives = TurnDrives(None, **options)
+            drives = TurnDrives("map", **options)
             return drives, [drives.choose() for _ in range(200)]
 
     def test_choice(self):
@@ -169,6 +176,33 @@ class TestTurnDrives(unittest.TestCase):
         self.assertAlmostEqual((places == -15).mean(), 0.5, delta=0.15)
         later = places[places != -15]
         self.assertTrue(-5 <= later.min() < -2 and 9 < later.max() <= 0.8 * 16)
+
+    def test_backward(self):
+        """The starts move from the turn back to the road before it"""
+        drives, _ = self.make(sides=["left"], backward_rounds=[20, 60])
+        with mock.patch.object(drives, "add_next_turn", lambda turn: turn):
+            length = len(drives.turns["left"][0].way)
+            for rounds, earliest in ((0, 0.5 * length), (20, 0.5 * length), (40, 0.25 * length - 7.5), (59, -14.4)):
+                chosen = [drives.choose(rounds) for _ in range(500)]
+                places = np.array([place for _, place in chosen])
+                self.assertEqual({turn.side for turn, _ in chosen}, {"left"})
+                self.assertAlmostEqual(places.min(), earliest, delta=0.6)
+                self.assertAlmostEqual(places.max(), 0.8 * length, delta=0.6)
+            places = np.array([drives.choose(60)[1] for _ in range(500)])
+        self.assertAlmostEqual((places == -15).mean(), 0.5, delta=0.1)
+
+    def test_both_lanes(self):
+        """Half to each lane, on each side. The next turn always tells which one"""
+        with mock.patch("ppo_implementation.ppo_turn_drives.get_next_turns", lambda turn: ["left", "right", "straight"]):
+            _, chosen = self.make(own_ways=True, blocked_ways=[[1, 9]])
+            for side, other in (("left", "right"), ("right", "left")):
+                turns = [turn for turn, _ in chosen if turn.side == side]
+                self.assertEqual(sum(turn.wanted == 2 for turn in turns), 50)
+                self.assertTrue(all((turn.wanted == 2) == (turn.next_turn == other) for turn in turns))
+                self.assertEqual({turn.next_turn for turn in turns}, {"left", "right", "straight"})
+            _, chosen = self.make(own_ways=True, blocked_ways=[[1, -1]])  # the lane of these turns
+        self.assertEqual({turn.wanted for turn, _ in chosen}, {1})
+        self.assertFalse(any(turn.next_turn == {"left": "right", "right": "left"}[turn.side] for turn, _ in chosen))
 
     def test_start(self):
         turn = plan_turn(make_lane("left", 1, 2, {1: [1]}), "left")
@@ -190,6 +224,7 @@ class TestTurnDrives(unittest.TestCase):
         self.assertIn("next_turn", PPOExperiment(experiment).get_observation_space().spaces)
         self.assertNotIn("next_turn", PPOExperiment(DRIVE_ON["env_config"]["experiment"]).get_observation_space().spaces)
         self.assertEqual(TURNS["training"], DRIVE_ON["training"])
+        self.assertEqual(starts["turn_drives"]["sides"], ["left"])
         wrong = copy.deepcopy(experiment)
         del wrong["others"]["turn_line"]
         with self.assertRaises(ValueError):
@@ -258,6 +293,25 @@ class TestTurnLayers(unittest.TestCase):
         learning = {name.split(".")[1] for name, weights in model.policy_net.named_parameters() if weights.requires_grad}
         self.assertEqual(learning, {str(ALL_LAYERS.index(side)) for side in ("left", "right")})
         self.assertTrue(all(weights.requires_grad for weights in model.value_net.parameters()))
+
+    def test_one_side(self):
+        """Only one layer learns. The second training keeps what the first one has learned"""
+        old = TestNewInputs.make(DRIVE_ON, 0)
+        left, right = TestNewInputs.make(LEFT, 1), TestNewInputs.make(RIGHT, 2)
+        left.load_with_new_inputs(old)
+        for model, number in ((left, 1), (right, 2)):
+            learning = {name.split(".")[1] for name, w in model.policy_net.named_parameters() if w.requires_grad}
+            self.assertEqual(learning, {str(number)})
+        self.assertTrue(torch.equal(left.policy_net.outputs[2].bias, old.policy_net.outputs[4].bias))
+        with torch.no_grad():
+            left.policy_net.outputs[1].bias += 1
+        right.load_with_new_inputs(left)
+        for name, value in left.state_dict().items():
+            self.assertTrue(torch.equal(value, right.state_dict()[name]), name)
+        batch = {"obs": {"command": torch.eye(4), "lane_change": torch.zeros(4, 2)}}
+        self.assertEqual([get_signal_rows(batch, side).tolist().index(True) for side in ("left", "right")], [1, 2])
+        self.assertEqual([get_signal_rows(batch, side).sum() for side in ("left", "right")], [1, 1])
+        self.assertEqual([CustomPPOLearner.get_rows(model) for model in (left, right, old)], ["left", "right", False])
 
     def test_rows(self):
         batch = {"obs": {"command": torch.eye(4), "lane_change": torch.zeros(4, 2)},
