@@ -250,6 +250,11 @@ class PPOModel(TorchRLModule, InferenceOnlyAPI, ValueFunctionAPI):
                 weights.requires_grad_(name.startswith(tuple(
                     "outputs.{}.".format(ALL_LAYERS.index(layer)) for layer in learning)))
 
+        # Optional: 'cost' and 'ramp_decisions', see get_steering_steps() and ppo_trainer.py
+        self.smooth_steering = self.model_config.get("smooth_steering")
+        if self.smooth_steering and not self.train_only_follow:
+            raise ValueError("'smooth_steering' needs 'train_only_follow'")
+
     def load_with_new_inputs(self, network):
         """
         The weights of a trained network that may have less inputs. The new ones have to be the last. Their weights
@@ -361,6 +366,19 @@ class PPOModel(TorchRLModule, InferenceOnlyAPI, ValueFunctionAPI):
         std = outputs[:, num_actions:].detach().exp()
         actions = (difference[:, :num_actions] / std) ** 2 + difference[:, num_actions:] ** 2
         return actions.sum(1).mean(), ((values - self.run(self.value_net, mirrored).squeeze(-1)) ** 2).mean()
+
+    def get_steering_steps(self, batch, outputs):
+        """
+        How much the steering of the network, without the random part, changes from one decision to the next of the same
+        drive, squared. Only where the car follows the lane at both. 'outputs' are the ones of the first decision
+        """
+        obs = batch[Columns.OBS]
+        rows = obs["has_next"].bool() & (obs["lane_change"].sum(1) == 0) & (obs["next_lane_change"].sum(1) == 0)
+        if Columns.LOSS_MASK in batch:
+            rows = rows & batch[Columns.LOSS_MASK]
+        following = {name: obs["next_" + name] for name in ["image"] + self.extra_inputs}
+        steps = (outputs[:, 1] - self.run(self.policy_net, following)[:, 1]) ** 2  # the steering is the second action
+        return (steps * rows).sum() / rows.sum().clamp(min=1)
 
     @staticmethod
     def get_layers(network):

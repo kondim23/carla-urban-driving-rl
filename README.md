@@ -247,6 +247,7 @@ The settings files are in `ppo_implementation/`:
 | `ppo_config_local_v37.yaml` | Optional: the third stage with more random actions for the lane changes at the start. It builds on v34 |
 | `ppo_config_local_v38.yaml` | Optional: the layer that follows the lane learns to drive on after a lane change. All other layers that drive are locked. It builds on v36 |
 | `ppo_config_local_v39.yaml` | Optional: the layer that follows the lane learns to steer calmly near the centre of its lane. It builds on v38 |
+| `ppo_config_local_v40.yaml`, `v41` | Optional: the layer that follows the lane learns to steer smoothly, with a part of the loss for the steps of its steering from one decision to the next. They build on v38, and v41 has a smaller weight |
 | `ppo_config_local_v2.yaml` | The v2 reward, the route and the added inputs, with one decision every 0.05 seconds. It builds on `ppo_config_local.yaml` |
 | `ppo_config_local.yaml` | Values for one computer with a small GPU: one simulator, one town (Town05), 30 other vehicles and a learning rate of 0.00005 |
 | `ppo_config.yaml` | The settings of the thesis, with five towns and 100 vehicles. This larger setup has not been tested yet with the current versions, and Town07 needs the additional maps of CARLA |

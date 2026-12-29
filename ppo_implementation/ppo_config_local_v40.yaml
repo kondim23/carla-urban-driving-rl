@@ -1,0 +1,14 @@
+# Local settings for a third part of the third stage: the layer that follows the lane learns to steer smoothly. The training
+# makes the steps smaller that the steering of the network itself, without the random part, takes from one decision to the
+# next. It is a part of the loss, not of the reward: the random steering of the training would hide the small steps there.
+# Not during a signal, and not across the end of a drive. The cost rises over the first 20 rounds. The rest is the same as
+# in ppo_config_local_v38.yaml. Start it from a network of that training with --start-from
+base: "ppo_config_local_v38.yaml"
+
+model:
+  smooth_steering:
+    cost: 30.0  # times the squared step of the steering (-1 to 1)
+    ramp_decisions: 8000  # 20 rounds of 400
+
+start_from:
+  extra_log_std: 0.0

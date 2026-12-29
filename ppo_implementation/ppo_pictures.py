@@ -71,6 +71,16 @@ def unpack_layers(packed, table, padding=(0, 0, 0, 0)):
     return layers
 
 
+def get_next(items, length):
+    """
+    For each decision, the inputs of the next one of the same drive. Not for the last two: RLlib adds one more to
+    each part of a drive before an update, which has no action
+    """
+    rows = np.minimum(np.arange(length) + 1, length - 1)
+    return {**{"next_" + name: np.asarray(values)[rows] for name, values in items.items()},
+            "has_next": np.arange(length) < length - 2}
+
+
 class StackPictures(ConnectorV2):
     """
     Adds the last pictures of the same drive to the newest ones. At the start, the first one is repeated.
@@ -111,6 +121,8 @@ class StackPictures(ConnectorV2):
             if has_more:
                 items = {**{name: values[first:first + length] for name, values in observations.items()},
                          "image": items}
+                if getattr(module, "smooth_steering", None):
+                    items = {**items, **get_next(items, length)}
             self.add_n_batch_items(batch, Columns.OBS, items, length, episode)
             start += first + length
 

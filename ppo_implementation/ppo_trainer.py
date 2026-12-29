@@ -6,6 +6,7 @@ from ray.rllib.algorithms.ppo.torch.ppo_torch_learner import PPOTorchLearner
 from ray.rllib.connectors.connector_v2 import ConnectorV2
 from ray.rllib.core.columns import Columns
 from ray.rllib.evaluation.postprocessing import Postprocessing
+from ray.rllib.utils.metrics import NUM_ENV_STEPS_SAMPLED_LIFETIME
 from ray.rllib.utils.torch_utils import explained_variance
 
 
@@ -36,11 +37,22 @@ class SignalAdvantages(ConnectorV2):
         return batch
 
 
+def get_ramp(decisions, ramp_decisions):
+    """Rises evenly from 0 to 1 over the first decisions of a training"""
+    return min(1.0, decisions / ramp_decisions) if ramp_decisions else 1.0
+
+
 class CustomPPOLearner(PPOTorchLearner):
     """
     PPO with the value loss of RLlib 1.1.0. It limits how far the value moves from its previous
     prediction, so the value function also learns from large errors.
     """
+    decisions = 0  # since the start of the training
+
+    def before_gradient_based_update(self, *, timesteps):
+        super().before_gradient_based_update(timesteps=timesteps)
+        self.decisions = timesteps[NUM_ENV_STEPS_SAMPLED_LIFETIME]
+
     def build(self):
         super().build()
         self.policy_configs = {}
@@ -118,4 +130,10 @@ class CustomPPOLearner(PPOTorchLearner):
             self.metrics.log_value((module_id, "mirror_actions"), action_difference, window=1)
             self.metrics.log_value((module_id, "mirror_values"), value_difference, window=1)
             loss = loss + module.mirror_loss * (action_difference + config.vf_loss_coeff * value_difference)
+        if module.smooth_steering:
+            steps = module.get_steering_steps(batch, fwd_out[Columns.ACTION_DIST_INPUTS])
+            cost = module.smooth_steering["cost"] * get_ramp(self.decisions, module.smooth_steering["ramp_decisions"])
+            self.metrics.log_value((module_id, "steering_steps"), steps, window=100)
+            self.metrics.log_value((module_id, "smooth_steering_cost"), cost, window=1)
+            loss = loss + cost * steps
         return loss

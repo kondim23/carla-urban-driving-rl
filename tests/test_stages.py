@@ -26,9 +26,9 @@ from ppo_implementation.ppo_lane_change import BOTH_LANES_STEPS, LaneChangeArea,
 from ppo_implementation.ppo_lane_starts import BEFORE_END, EDGE_ANGLE, NEAR, LaneStarts
 from ppo_implementation.ppo_local_run import get_kl_factor, start_from
 from ppo_implementation.ppo_model import PPOModel
-from ppo_implementation.ppo_pictures import mirror_packed, pack_classes
+from ppo_implementation.ppo_pictures import StackPictures, get_next, mirror_packed, pack_classes
 from ppo_implementation.ppo_route import Route
-from ppo_implementation.ppo_trainer import SignalAdvantages, get_signal_rows
+from ppo_implementation.ppo_trainer import SignalAdvantages, get_ramp, get_signal_rows
 from ppo_implementation.ppo_turn_starts import FURTHEST, NEAREST, TurnStarts
 from rllib_integration.carla_core import CarlaCore
 from tests.driving import (
@@ -65,6 +65,7 @@ LEAN_BACK = load("ppo_config_local_v36.yaml")
 MORE_RANDOM = load("ppo_config_local_v37.yaml")
 DRIVE_ON = load("ppo_config_local_v38.yaml")
 CALM = load("ppo_config_local_v39.yaml")
+SMOOTH = load("ppo_config_local_v40.yaml")
 
 
 class TestSettings(unittest.TestCase):
@@ -1638,6 +1639,105 @@ class TestCalmSteering(unittest.TestCase):
             self.assertAlmostEqual(area.get_curvature(5.0), math.radians(degrees) / 5, places=5)
         area.lane.next = lambda length: [point(40, True)]
         self.assertEqual(area.get_curvature(5.0), 0.0)
+
+
+class TestSmoothSteering(unittest.TestCase):
+    """The network learns to take smaller steps with its steering from one decision to the next"""
+
+    @staticmethod
+    def get_obs(signals, has_next):
+        """One decision after the other, with other pictures and numbers at the next one"""
+        now, after = ({name: torch.cat([TestSignalLayers.get_obs([1, 0, 0, 0], signal, 1)[name] for signal in signals])
+                       for name in ("image", "command", "light", "speed", "lane_change")} for _ in range(2))
+        generator = torch.Generator().manual_seed(1)
+        for obs in (now, after):
+            obs["image"] = torch.randint(0, 4096, obs["image"].shape, dtype=torch.int16, generator=generator)
+        after["lane_change"] = torch.cat([now["lane_change"][1:], now["lane_change"][-1:]])
+        return {**now, **{"next_" + name: value for name, value in after.items()}, "has_next": torch.tensor(has_next)}
+
+    def test_settings(self):
+        for name in ("v40", "v41"):
+            settings = load("ppo_config_local_{}.yaml".format(name))
+            self.assertEqual(settings["env_config"], DRIVE_ON["env_config"])
+            self.assertEqual(settings["training"], DRIVE_ON["training"])
+            self.assertEqual({k: v for k, v in settings["model"].items() if k != "smooth_steering"}, DRIVE_ON["model"])
+            self.assertEqual(settings["start_from"]["extra_log_std"], 0.0)
+        self.assertIsNone(TestNewInputs.make(DRIVE_ON, 0).smooth_steering)  # off by default
+        settings = copy.deepcopy(SMOOTH)
+        settings["model"]["train_only_follow"] = False
+        with self.assertRaises(ValueError):
+            TestNewInputs.make(settings, 0)
+
+    def test_ramp(self):
+        self.assertEqual([get_ramp(n, 8000) for n in (0, 400, 4000, 8000, 20000)], [0, 0.05, 0.5, 1, 1])
+        self.assertEqual(get_ramp(0, 0), 1)
+
+    def test_steps(self):
+        """By hand: only decisions with a next one, without a signal at both, and that count for the training"""
+        model = TestNewInputs.make(SMOOTH, 0)
+        none, left = [0, 0], [1, 0]
+        obs = self.get_obs([none, none, left, none, none, none], [True, True, True, True, True, False])
+        batch = {"obs": obs, "loss_mask": torch.tensor([True, True, True, True, False, True])}
+        with torch.no_grad():
+            now = model.run(model.policy_net, obs)
+            after = model.run(model.policy_net, {name[5:]: v for name, v in obs.items() if name.startswith("next_")})
+            steps = model.get_steering_steps(batch, now)
+            squares = (now[:, 1] - after[:, 1]) ** 2
+            self.assertGreater(float(squares.min()), 0)
+            self.assertTrue(torch.allclose(steps, (squares[0] + squares[3]) / 2))  # 1 and 2 have a signal on one side
+            batch["loss_mask"][:] = False
+            self.assertEqual(float(model.get_steering_steps(batch, now)), 0)
+
+    def test_only_the_follow_layer_learns(self):
+        """The steps get smaller, only with weights of the layer that follows the lane"""
+        model = TestNewInputs.make(SMOOTH, 0)
+        with torch.no_grad():  # the hidden part starts with 0, as in a new network
+            model.policy_net.outputs[0].hidden_output.weight.normal_(0, 0.01)
+        obs = self.get_obs([[0, 0]] * 4, [True] * 4)
+        optimiser = torch.optim.SGD([p for p in model.parameters() if p.requires_grad], lr=1e-4)
+        seen = []
+        for _ in range(3):
+            optimiser.zero_grad()
+            out = model._forward_train({"obs": obs})
+            steps = model.get_steering_steps({"obs": obs}, out["action_dist_inputs"])
+            steps.backward()
+            learned = {name for name, p in model.named_parameters() if p.grad is not None and p.grad.abs().sum() > 0}
+            self.assertTrue(learned and all(name.startswith("policy_net.outputs.0.") for name in learned), learned)
+            optimiser.step()
+            seen.append(float(steps.detach()))
+        self.assertGreater(seen[0], seen[-1])
+
+    def test_next_decision(self):
+        """Two parts of drives in one table: the next pictures and numbers, never from the other part"""
+        def make_part(length, first, value):  # 'first' older observations, then 'length' decisions with the extra one
+            images = value + np.arange(first + length + 1, dtype=np.int16)[:, None, None, None]
+            numbers = np.asarray(images[:, 0, 0], dtype=np.float32)
+
+            class Part:
+                observations = SimpleNamespace(lookback=first, data={"image": images, "speed": numbers})
+
+                def __len__(self):
+                    return length
+            return Part()
+
+        parts, seen = [make_part(5, 0, 100), make_part(4, 3, 200)], []
+        for smooth in (None, {"cost": 1.0}):
+            module, batch = SimpleNamespace(smooth_steering=smooth, class_table=torch.zeros(1)), []
+            connector = StackPictures(num_frames=3, for_update=True)
+            connector.add_batch_item = connector.add_n_batch_items = lambda b, column, items, n, episode: b.append(items)
+            connector.add_table(module, batch, parts)
+            seen.append((module.pictures.flatten().tolist(), batch))
+        for plain, items in zip(seen[0][1], seen[1][1]):
+            self.assertEqual(set(plain), {"image", "speed"})
+            self.assertTrue(all(np.array_equal(plain[name], items[name]) for name in plain))  # off: nothing changes
+        self.assertEqual([items["has_next"].tolist() for items in seen[1][1]], [[1, 1, 1, 0, 0], [1, 1, 0, 0]])
+        table = seen[1][0]
+        for items in seen[1][1]:
+            for i in np.flatnonzero(items["has_next"]):
+                self.assertEqual(items["next_speed"][i], items["speed"][i] + 1)
+                self.assertEqual(table[items["next_image"][i][-1]], table[items["image"][i][-1]] + 1)
+                self.assertEqual(items["next_image"][i].tolist(), items["image"][i + 1].tolist())
+                self.assertEqual(table[items["next_image"][i][-1]], items["next_speed"][i])
 
 
 class TestDeepLayers(unittest.TestCase):
