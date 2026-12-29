@@ -60,6 +60,7 @@ EDGE_STARTS = load("ppo_config_local_v31.yaml")
 OFF_AT_LINE = load("ppo_config_local_v32.yaml")
 NEW_LANE = load("ppo_config_local_v33.yaml")
 LEAN = load("ppo_config_local_v34.yaml")
+ALL_LAYERS = load("ppo_config_local_v35.yaml")
 
 
 class TestSettings(unittest.TestCase):
@@ -1200,6 +1201,14 @@ class TestEdgeStarts(unittest.TestCase):
             settings["model"].update(wrong)
             with self.assertRaises(ValueError):
                 TestNewInputs.make(settings, 0)
+
+    def test_all_layers_learn(self):
+        """Only the starts are different from the second stage, and every weight can learn"""
+        new = copy.deepcopy(ALL_LAYERS)
+        self.assertEqual(new["env_config"]["experiment"]["hero"]["random_start"].pop("edge_starts"), 0.5)
+        self.assertEqual(new, WIDE_ROADS)
+        model = TestNewInputs.make(ALL_LAYERS, 0)
+        self.assertTrue(all(value.requires_grad for value in model.parameters()))
 
     def test_places(self):
         """Inside the lane, near the line on this side, and turned to the centre more often than away from it"""

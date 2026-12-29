@@ -241,6 +241,7 @@ The settings files are in `ppo_implementation/`:
 | `ppo_config_local_v32.yaml` | Optional: the third stage where the signal goes off at the line of the new lane. It builds on v30 |
 | `ppo_config_local_v33.yaml` | Optional: the third stage where only the new lane pays after its line. It builds on v32 |
 | `ppo_config_local_v34.yaml` | Optional: the third stage where the car should lean to the new lane. It builds on v32 |
+| `ppo_config_local_v35.yaml` | Optional: the second stage where half of the drives start near the line and all layers learn. It builds on v25 |
 | `ppo_config_local_v2.yaml` | The v2 reward, the route and the added inputs, with one decision every 0.05 seconds. It builds on `ppo_config_local.yaml` |
 | `ppo_config_local.yaml` | Values for one computer with a small GPU: one simulator, one town (Town05), 30 other vehicles and a learning rate of 0.00005 |
 | `ppo_config.yaml` | The settings of the thesis, with five towns and 100 vehicles. This larger setup has not been tested yet with the current versions, and Town07 needs the additional maps of CARLA |
