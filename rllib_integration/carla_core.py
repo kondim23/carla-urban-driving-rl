@@ -461,7 +461,8 @@ class CarlaCore:
             if self.hero is not None:
                 print("Hero spawned! Signal: " + self.signal_starts.side)
                 spawn_points = []
-        if self.hero is None and random_start.get("always_signal", False):
+        later_signal = 1.0 if random_start.get("always_signal", False) else random_start.get("signal_share", 0.0)
+        if self.hero is None and random.random() < later_signal:
             side = self.signal_starts.choose_side()
             starts = [self.signal_starts.choose_start(self.lane_starts, self.map, side, ROOM + FIRST_SIGNAL + 5)
                       for _ in range(10)]

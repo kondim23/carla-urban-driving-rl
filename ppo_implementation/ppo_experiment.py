@@ -63,11 +63,11 @@ class PPOExperiment(BaseExperiment):
             raise ValueError("'same_lane' needs 'one_lane'")
         if options.get("between_junctions") and (not options.get("one_lane") or options.get("same_lane")):
             raise ValueError("'between_junctions' needs 'one_lane', without 'same_lane'")
-        if options.get("lane_change_share") and not (
+        if "lane_change_share" in options and not (
                 options.get("between_junctions") and self.config["others"].get("lane_change_input")):
             raise ValueError("'lane_change_share' needs 'between_junctions' and 'lane_change_input'")
         for name in ("seconds_after_change", "signal_off_at_line", "new_lane_after_line", "change_heading"):
-            if name in options and not options.get("lane_change_share"):
+            if name in options and "lane_change_share" not in options:
                 raise ValueError("'{}' needs 'lane_change_share'".format(name))
         self.reward_v2 = None  # the v2 or the v3 reward, which have the same functions
         if reward == "v2":
@@ -249,7 +249,7 @@ class PPOExperiment(BaseExperiment):
         if self.use_speed:
             observation["speed"] = np.array([self.current_speed / SPEED_SCALE], dtype=np.float32)
         if self.use_lane_change:  # always 0 without 'lane_change_share'
-            has_signals = self.reward_v2.lane_change_share > 0
+            has_signals = self.reward_v2.has_signals
             observation["lane_change"] = (self.reward_v2.green_area.get_vector() if has_signals
                                           else np.zeros(len(LANE_CHANGES), dtype=np.float32))
         return (observation if len(observation) > 1 else images), {}

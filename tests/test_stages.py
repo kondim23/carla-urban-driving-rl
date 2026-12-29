@@ -63,6 +63,7 @@ LEAN = load("ppo_config_local_v34.yaml")
 ALL_LAYERS = load("ppo_config_local_v35.yaml")
 LEAN_BACK = load("ppo_config_local_v36.yaml")
 MORE_RANDOM = load("ppo_config_local_v37.yaml")
+DRIVE_ON = load("ppo_config_local_v38.yaml")
 
 
 class TestSettings(unittest.TestCase):
@@ -1427,6 +1428,59 @@ class TestMoreRandom(unittest.TestCase):
                 model.raise_randomness(-0.5)
             more = 0.5 if name >= 3 else 0.0
             self.assertTrue(torch.allclose(after - before, torch.tensor([[0, 0, more, more]]), atol=1e-5), name)
+
+
+class TestDriveOn(unittest.TestCase):
+    """The layer that follows the lane learns what comes before and after a lane change"""
+
+    def test_settings(self):
+        others = DRIVE_ON["env_config"]["experiment"]["others"]
+        old = LEAN_BACK["env_config"]["experiment"]["others"]
+        names = ("lane_change_share", "signal_off_at_line", "new_lane_after_line", "change_heading")
+        self.assertEqual({k: v for k, v in others.items() if k not in names}, old)
+        self.assertEqual(others["change_heading"], LEAN["env_config"]["experiment"]["others"]["change_heading"])
+        self.assertEqual(DRIVE_ON["training"], LEAN_BACK["training"])
+        reward = PPOExperiment(DRIVE_ON["env_config"]["experiment"]).reward_v2
+        self.assertTrue(reward.has_signals)
+        self.assertEqual((reward.lane_change_share, reward.steps_after_change), (0, None))
+        self.assertFalse(PPOExperiment(LEAN_BACK["env_config"]["experiment"]).reward_v2.has_signals)
+
+    def test_signals_only_from_the_start_points(self):
+        with mock.patch.object(RoadPoint, "is_junction", property(lambda point: not 0 <= point.x < 100)):
+            for side in (None, "right"):
+                plans = [LaneChangeArea(StraightRoad(), carla.Location(x=5, y=0), share=0.0, later_side=side).plan
+                         for _ in range(50)]
+                self.assertEqual({plan and plan[0] for plan in plans}, {side})
+
+    def test_start_network(self):
+        """It drives exactly like the network of the lane changes, and only the layer without a signal learns"""
+        old, new = TestNewInputs.make(MORE_RANDOM, 0), TestNewInputs.make(DRIVE_ON, 1)
+        new.load_with_new_inputs(old)
+        self.assertTrue(all(torch.equal(a, b) for a, b in zip(old.state_dict().values(), new.state_dict().values())))
+        learning = {name.split(".")[1] for name, weights in new.policy_net.named_parameters() if weights.requires_grad}
+        self.assertEqual(learning, {"0"})
+
+    def test_decisions_that_count(self):
+        """The mirror image of the training of the lane changes: only the decisions without a signal"""
+        signal = torch.tensor([[1, 0], [0, 0], [0, 0], [0, 0], [0, 0.0]])
+        batch = {"obs": {"lane_change": signal}, "loss_mask": torch.tensor([True, True, True, True, False]),
+                 "advantages": torch.tensor([50.0, 1, 2, 3, 70])}
+        self.assertEqual(get_signal_rows(batch, False).tolist(), [False, True, True, True, False])
+        SignalAdvantages(False)(rl_module=None, batch={"default_policy": batch}, episodes=[])
+        size = math.sqrt(1.5)
+        self.assertTrue(torch.allclose(batch["advantages"], torch.tensor([0, -size, 0, size, 0])))
+
+    def test_heading_after_the_line(self):
+        """Towards the new lane until the line, and then back to the centre of that lane"""
+        setting = {"look_ahead": 8.0, "max_angle": 15.0}
+        with mock.patch.object(RoadPoint, "is_junction", property(lambda point: not 0 <= point.x < 100)):
+            area = LaneChangeArea(StraightRoad(), carla.Location(x=5, y=0), share=0.0, side="right",
+                                  off_at_line=True, new_lane_after_line=True)
+            leans = []
+            for x, y in ((5, 1.0), (6, 2.5), (7, 4.5)):
+                area.update(carla.Location(x=float(x), y=y), np.array([1.0, 0.0]))
+                leans.append((area.get_lean(**setting) is not None, area.get_lean_back(**setting) > 0))
+        self.assertEqual(leans, [(True, True), (False, True), (False, False)])
 
 
 class TestLaneHeading(unittest.TestCase):

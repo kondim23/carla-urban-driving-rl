@@ -1,0 +1,30 @@
+# Local settings for a second part of the third stage: the layer that follows the lane learns to drive on after a lane
+# change. Only this layer learns to drive, with a hidden part of 128 numbers. All other layers that drive are locked, also
+# the two for a lane change. Half of the drives get a signal, left and right in turns, and go on after the lane change until
+# the junction. The others have no signal, and half of those start near the line. As soon as the centre of the car is in the
+# new lane, only that one pays. The rest is the same as in ppo_config_local_v36.yaml. Start it from a network of the third
+# stage with --start-from
+base: "ppo_config_local_v36.yaml"
+
+env_config:
+  experiment:
+    hero:
+      random_start:
+        edge_starts: 0.25  # of all drives
+        signal_share: 0.667  # of the other drives
+    others:
+      lane_change_share: 0.0  # no other signals than the ones of 'signal_share'
+      signal_off_at_line: True
+      new_lane_after_line: True
+      change_heading:
+        cost: 6.0  # for 180 degrees, at each step
+        look_ahead: 8.0  # m
+        max_angle: 15.0  # degrees
+
+model:
+  signal_layers: True
+  signal_hidden_size: 128
+  train_only_follow: True
+
+start_from:
+  extra_log_std: 0.3  # 1.35 times the standard deviation, only for the layer that learns

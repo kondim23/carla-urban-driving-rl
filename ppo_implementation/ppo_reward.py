@@ -58,7 +58,7 @@ class RewardV2:
                  own_lane_only=False, recovery_seconds=RECOVERY_STEPS * STEP_SECONDS, change_lanes=False,
                  crash_penalty=-END_PENALTY, idle_cost=0.0, driving_bonus=0.0, lane_centre_cost=1.0,
                  all_ways=False, one_lane=False, other_lane_seconds=RECOVERY_STEPS * STEP_SECONDS,
-                 other_lane_penalty=-END_PENALTY, same_lane=False, between_junctions=False, lane_change_share=0.0,
+                 other_lane_penalty=-END_PENALTY, same_lane=False, between_junctions=False, lane_change_share=None,
                  seconds_after_change=None, signal_off_at_line=False, new_lane_after_line=False,
                  change_heading=None, lane_heading=None):
         rules = rules or {}
@@ -79,7 +79,10 @@ class RewardV2:
         self.one_lane = one_lane  # with 'all_ways': only the lane of the start pays, until the next junction
         self.same_lane = same_lane  # with 'one_lane': also straight on through a junction, see ppo_green_area.py
         self.between_junctions = between_junctions  # with 'one_lane': the episode ends at the next junction
-        self.lane_change_share = lane_change_share  # with 'between_junctions': drives with a signal, see ppo_lane_change.py
+        # With 'between_junctions': the share of the drives that get a signal, see ppo_lane_change.py. With 0, only the
+        # start points choose which drives get one. None: there are no signals
+        self.has_signals = lane_change_share is not None
+        self.lane_change_share = lane_change_share or 0.0
         self.change_heading = change_heading  # 'cost', 'look_ahead' and 'max_angle': the car should lean to the new lane
         self.lane_heading = lane_heading  # the same for a car beside the centre of its lane: it should lean back to it
         self.new_lane_after_line = new_lane_after_line  # then the old lane does not pay any more
@@ -138,7 +141,7 @@ class RewardV2:
     def plan_route(self, core, location):
         self.route = Route(core.map, location, self.prefer_straight)
         if self.all_ways and self.green_area is None:
-            if self.lane_change_share:
+            if self.has_signals:
                 self.green_area = LaneChangeArea(
                     core.map, location, self.lane_change_share, core.signal_starts.side,
                     core.signal_starts.later_side, self.steps_after_change,

@@ -9,18 +9,25 @@ from ray.rllib.evaluation.postprocessing import Postprocessing
 from ray.rllib.utils.torch_utils import explained_variance
 
 
-def get_signal_rows(batch):
-    """The decisions with a signal for a lane change that count for the training"""
-    rows = batch[Columns.OBS]["lane_change"].sum(1) > 0
+def get_signal_rows(batch, signal=True):
+    """The decisions with a signal for a lane change (or without one) that count for the training"""
+    rows = (batch[Columns.OBS]["lane_change"].sum(1) > 0) == signal
     return rows & batch[Columns.LOSS_MASK] if Columns.LOSS_MASK in batch else rows
 
 
 class SignalAdvantages(ConnectorV2):
-    """With 'train_only_signals': mean 0 and standard deviation 1 over the decisions with a signal, not over all"""
+    """
+    With 'train_only_signals': mean 0 and standard deviation 1 over the decisions with a signal, not over all. With
+    'train_only_follow': over the ones without a signal
+    """
+
+    def __init__(self, signal=True):
+        super().__init__()
+        self.signal = signal
 
     def __call__(self, *, rl_module, batch, episodes, **kwargs):
         for module_batch in batch.values():
-            rows = get_signal_rows(module_batch)
+            rows = get_signal_rows(module_batch, self.signal)
             advantages = module_batch[Postprocessing.ADVANTAGES]
             if rows.sum() > 1:
                 chosen = advantages[rows]
@@ -37,8 +44,9 @@ class CustomPPOLearner(PPOTorchLearner):
     def build(self):
         super().build()
         self.policy_configs = {}
-        if any(module.unwrapped().train_only_signals for module in self.module._rl_modules.values()):
-            self._learner_connector.append(SignalAdvantages())  # after the one that computes the advantages
+        modules = [module.unwrapped() for module in self.module._rl_modules.values()]
+        if any(module.locks_images for module in modules):  # after the one that computes the advantages
+            self._learner_connector.append(SignalAdvantages(any(module.train_only_signals for module in modules)))
 
     def get_policy_config(self, module_id, config):
         """The same settings without the value loss of RLlib. Copying them is slow, so it is done once"""
@@ -71,8 +79,8 @@ class CustomPPOLearner(PPOTorchLearner):
         policy_config = self.get_policy_config(module_id, config)
         module = self.module[module_id].unwrapped()
         policy_batch, policy_loss = batch, 0.0
-        if module.train_only_signals:  # the other decisions would only make the means smaller, also the one of the KL
-            policy_batch = {**batch, Columns.LOSS_MASK: get_signal_rows(batch)}
+        if module.locks_images:  # the other decisions would only make the means smaller, also the one of the KL
+            policy_batch = {**batch, Columns.LOSS_MASK: get_signal_rows(batch, module.train_only_signals)}
         if policy_batch is batch or policy_batch[Columns.LOSS_MASK].any():
             policy_loss = super().compute_loss_for_module(
                 module_id=module_id, config=policy_config, batch=policy_batch, fwd_out=fwd_out)
