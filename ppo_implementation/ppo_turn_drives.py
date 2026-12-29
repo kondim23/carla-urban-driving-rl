@@ -1,7 +1,7 @@
 #!/usr/bin/env python
 
 """
-The turns of a map as starts for the training, left and right in turns. A drive starts on the road before the junction, or
+The turns of a map as starts for the training, left, right and optionally straight on, one after the other. A drive starts on the road before the junction, or
 already in the turn. The turns at some junctions are only for the test, so that it shows places that are new to the car.
 
 With 'own_ways', half of the drives lead to the nearest lane of the new road and half to the farthest one, on a curve of
@@ -14,7 +14,7 @@ import carla
 import numpy as np
 
 from ppo_implementation.ppo_lane_starts import LaneStarts
-from ppo_implementation.ppo_navigator import OTHER_SIDE, get_line_points, get_next_turns, go_to_junction, plan_turn
+from ppo_implementation.ppo_navigator import OTHER_SIDE, get_line_points, get_next_turns, go_to_junction, plan_straight, plan_turn
 
 BEFORE = 15  # m before the junction
 FIRST_PLACE = 0.5  # share of the way through the junction, see 'backward_rounds'
@@ -31,7 +31,7 @@ class TurnDrives:
         'test_junctions': their turns are not for the training. 'later_share': of the drives that start between
         'command_before' meters before the junction and LAST_PLACE. 'blocked_ways': [road, lane] before the junction, where
         the own way touches something that the map does not know, for example a kerb.
-        'sides': of the drives, in turns. 'backward_rounds': two rounds of the training. Until the first one, all drives start
+        'sides': of the drives, in turns. Also "straight", where the car keeps its lane. 'backward_rounds': two rounds of the training. Until the first one, all drives start
         between FIRST_PLACE and LAST_PLACE of the way through the junction. From there on the earliest start moves back
         evenly, until it is 15 m before the junction in the second round. After it, 'later_share' counts
         'meters_before': the shortest and the longest way to the junction, for the drives that start before it. At most BEFORE
@@ -41,8 +41,9 @@ class TurnDrives:
         if not 0 < meters_before[0] <= meters_before[1] <= BEFORE:
             raise ValueError("Wrong 'meters_before': {}".format(meters_before))
         self.command_before = command_before
-        self.turns = {"left": [], "right": []}
-        self.test_turns = {"left": [], "right": []}
+        names = ["left", "right"] + ["straight"] * ("straight" in sides)
+        self.turns = {side: [] for side in names}
+        self.test_turns = {side: [] for side in names}
         self.map = map_ if own_ways else None
         self.farther = {}  # with 'own_ways': the same turn to the farthest lane, by the lane before the junction and side
         self.sides = list(sides)
@@ -51,12 +52,12 @@ class TurnDrives:
         self.to_farther = {side: random.random() < 0.5 for side in self.turns}  # the last drive to this side
         for lane in self.get_last_points(map_):
             for side in self.turns:
-                turn = plan_turn(lane, side)
+                turn = plan_straight(lane) if side == "straight" else plan_turn(lane, side)
                 if turn is None or turn.changes_before or self.get_length_before(turn) < BEFORE:
                     continue
                 is_test = turn.way[0].get_junction().id in test_junctions
                 (self.test_turns if is_test else self.turns)[side].append(turn)
-                if own_ways and turn.num_after > 1 and [lane.road_id, lane.lane_id] not in [list(way) for way in blocked_ways]:
+                if own_ways and side in OTHER_SIDE and turn.num_after > 1 and [lane.road_id, lane.lane_id] not in [list(way) for way in blocked_ways]:
                     farther = plan_turn(lane, side, OTHER_SIDE[side], map_=map_, is_near=True)
                     if farther.number_after == farther.wanted:
                         self.farther[self.get_key(turn)] = farther
@@ -116,6 +117,8 @@ class TurnDrives:
         only the ones that lead to the nearest lane
         """
         names = get_next_turns(turn)
+        if turn.side == "straight":  # any of them, the lane is always the same
+            return turn._replace(next_turn=next_turn or choose(names))
         if self.map is not None:
             names = [name for name in names if name != OTHER_SIDE[turn.side]] or ["straight"]
         next_turn = next_turn or choose(names)

@@ -15,7 +15,7 @@ import numpy as np
 from ppo_implementation.ppo_navigator import (choose_numbers, get_even_points, get_lanes, get_line,
                                               get_needed_length,
                                               get_next_turns, get_smallest_radius, explain, go_to_junction,
-                                              plan_turn)
+                                              plan_straight, plan_turn)
 
 RADIUS = 10
 
@@ -69,6 +69,23 @@ class FakeLane:
 
     def get_right_lane(self):
         return self.get_beside(1 if self.town["side"] == "left" else -1)
+
+
+class StraightLane(FakeLane):
+    """Straight on, the road goes on after a junction of 20 m"""
+    def next(self, distance):
+        s = self.s + distance
+        if self.part == "before" and s > 50 and self.number in self.town["ways"]:
+            return [StraightLane(self.town, "straight", self.number, s)]
+        if self.part == "straight" and s > 70:
+            return [StraightLane(self.town, "on", self.number, s)]
+        if self.part == "on" and s > 70 + self.town["length"]:
+            return [StraightLane(self.town, "end", self.number, s)]
+        return [StraightLane(self.town, self.part, self.number, s)]
+
+    def get_beside(self, step):
+        number = self.number + step
+        return StraightLane(self.town, self.part, number, self.s) if 1 <= number <= self.town["before"] else None
 
 
 def make_lane(side, before, after, ways, number=1, length=30):
@@ -189,6 +206,21 @@ class TestNextTurn(unittest.TestCase):
         self.assertIn("because the next junction is far away.", explain(far))
         missing = plan_turn(make_lane("left", 1, 2, {1: [1]}, **short), "left", "right")
         self.assertIn("I need lane 2 from the left, because I turn right in 30 m, but the road is too short", explain(missing))
+
+    def test_straight(self):
+        """The car keeps its lane, whatever comes next. The number of the lane counts from the left"""
+        for number in (1, 2, 3):
+            town = dict(side="left", before=3, after=3, ways={1: [], 2: [], 3: []}, length=30)
+            for next_turn in ("left", "right", "straight"):
+                turn = plan_straight(StraightLane(town, "before", number, 20), next_turn)
+                self.assertEqual((turn.side, turn.number_before, turn.number_after, turn.wanted), ("straight",) + (number,) * 3)
+                self.assertEqual((turn.changes_before, turn.changes_after, turn.next_turn), (0, 0, next_turn))
+                self.assertEqual((len(turn.way), turn.num_after), (20, 3))
+                self.assertTrue(all(point.is_junction for point in turn.way) and not turn.after.is_junction)
+                self.assertEqual(explain(turn), "I drive straight on and keep my lane.")
+        far = plan_straight(StraightLane({**town, "length": 300}, "before", 1, 20), "left")
+        self.assertEqual(far.next_turn, "far")
+        self.assertIsNone(plan_straight(make_lane("left", 2, 2, {1: [1]})))  # no way straight on that ends
 
     def test_next_turns(self):
         turn = plan_turn(make_lane("left", 1, 2, {1: [1]}, length=30), "left")

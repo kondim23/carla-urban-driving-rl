@@ -10,14 +10,17 @@ from ray.rllib.utils.metrics import NUM_ENV_STEPS_SAMPLED_LIFETIME
 from ray.rllib.utils.torch_utils import explained_variance
 
 from ppo_implementation.ppo_route import COMMANDS
+from ppo_implementation.ppo_turn_area import LINE_SCALE
 
 
 def get_signal_rows(batch, signal=True):
     """
     The decisions with a signal for a lane change (or without one) that count for the training. With "turns": the ones
-    with the direction left or right. With "left" or "right": only this one
+    with the direction left or right. With "left" or "right": only this one. With "junctions": all inside a junction
     """
-    if signal in ("turns", "left", "right"):
+    if signal == "junctions":
+        rows = batch[Columns.OBS]["command"][:, COMMANDS.index("follow")] == 0
+    elif signal in ("turns", "left", "right"):
         sides = ("left", "right") if signal == "turns" else (signal,)
         rows = sum(batch[Columns.OBS]["command"][:, COMMANDS.index(side)] for side in sides) > 0
     else:
@@ -72,6 +75,8 @@ class CustomPPOLearner(PPOTorchLearner):
     @staticmethod
     def get_rows(module):
         """Which decisions the layers that learn have driven, see get_signal_rows()"""
+        if module.junction_net is not None:
+            return "junctions"
         return "turns" if module.train_only_turns is True else module.train_only_turns or module.train_only_signals
 
     def get_policy_config(self, module_id, config):
@@ -144,6 +149,16 @@ class CustomPPOLearner(PPOTorchLearner):
             self.metrics.log_value((module_id, "mirror_actions"), action_difference, window=1)
             self.metrics.log_value((module_id, "mirror_values"), value_difference, window=1)
             loss = loss + module.mirror_loss * (action_difference + config.vf_loss_coeff * value_difference)
+        if "line_error" in fwd_out:  # the line exercise, see JunctionNetwork
+            errors = fwd_out["line_error"]
+            if Columns.LOSS_MASK in batch:
+                errors = errors[batch[Columns.LOSS_MASK][fwd_out["line_rows"]]]
+            if len(errors):
+                exercise = (errors ** 2).mean()
+                for number, name in enumerate(("m", "degrees", "bend_degrees")):
+                    self.metrics.log_value((module_id, "line_error_" + name),
+                                           errors[:, number].abs().mean().detach() * LINE_SCALE[number], window=100)
+                loss = loss + module.junction_layers["exercise_weight"] * exercise
         if module.smooth_steering:
             steps = module.get_steering_steps(batch, fwd_out[Columns.ACTION_DIST_INPUTS])
             cost = module.smooth_steering["cost"] * get_ramp(self.decisions, module.smooth_steering["ramp_decisions"])

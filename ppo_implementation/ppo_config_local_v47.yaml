@@ -1,0 +1,32 @@
+# Local settings for the fourth stage: left, right and straight on at junctions, together. Inside the junctions a second
+# network drives, with picture layers of its own and one last layer for each direction. Only this one learns. The network of
+# ppo_config_local_v38.yaml is locked and drives everywhere else, exactly as before. A third of the drives go left, a third
+# right and a third straight on. The turns lead to the nearest and to the farthest lane, half and half, and straight on the car
+# keeps its lane. Each round has 1,600 decisions, because one junction is short. The line exercise: from the result of
+# the new picture layers, a small part guesses where the line of the car is. Its error helps these layers to see the line, and
+# its guess never drives. Start it from a network of ppo_config_local_v42.yaml with --start-from
+base: "ppo_config_local_v43.yaml"
+
+env_runners:
+  rollout_fragment_length: 1600
+
+training:
+  train_batch_size_per_learner: 1600
+  minibatch_size: 128
+
+env_config:
+  experiment:
+    hero:
+      random_start:
+        turn_drives:
+          sides: ["left", "right", "straight"]
+    others:
+      line_target: True  # for the exercise, not an input
+
+model:
+  train_only_turns: False
+  junction_layers:
+    hidden_size: 128
+    renew_unused: True  # more than half of the 512 results of the copied picture layers are never used. These start again
+    exercise_size: 128
+    exercise_weight: 0.5  # of the mean squared error, with 1 m, 10 degrees and 20 degrees of bend as 1

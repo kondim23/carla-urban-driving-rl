@@ -57,7 +57,7 @@ def get_lanes(lane, side="left"):
                and other.lane_id * lane.lane_id > 0):
             lanes.insert(len(lanes) if place is None else place, other)
             other = getattr(other, name)()
-    return lanes if side == "left" else lanes[::-1]
+    return lanes[::-1] if side == "right" else lanes
 
 
 def get_number(lane, lanes):
@@ -170,6 +170,27 @@ def plan_turn(lane, side, next_side=None, road=None, map_=None, is_near=False):
                 next_side if next_side in NEXT_TURNS and length_after <= FAR else "far", length_after)
 
 
+def plan_straight(lane, next_turn="far"):
+    """
+    Straight on at the next junction, or None if the map has no such way. The car keeps its lane, also when it turns at the
+    junction after it. The lanes are numbered from the left
+    """
+    last, _ = go_to_junction(lane)
+    if last is None:
+        return None
+    number, count = get_number(last, get_lanes(last)), len(get_lanes(last))
+    ways = [way for way in get_ways(last)
+            if get_command(last.transform.rotation.yaw, way[-1].transform.rotation.yaw) == "straight"]
+    if not ways:
+        return None
+    way = min(ways, key=lambda way: abs(get_number(way[-1], get_lanes(way[-1])) - number))
+    after = way[-1]
+    number_after, num_after = get_number(after, get_lanes(after)), len(get_lanes(after))
+    _, length_after = go_to_junction(after)
+    return Turn("straight", last, after, way[:-1], number, number_after, number_after, count, num_after, 0, 0, True,
+                next_turn if length_after <= FAR else "far", length_after)
+
+
 class DrawnPoint:
     """A point of a way that is not in the map. It belongs to the junction, also at its end on the new road"""
     is_junction = True
@@ -268,6 +289,8 @@ def explain(turn):
     def name(number, count):
         return "the only lane" if count == 1 else "lane {} from the {}".format(number, turn.side)
 
+    if turn.side == "straight":
+        return "I drive straight on and keep my lane."
     if turn.next_turn == "far":
         reason = "the next junction is far away"
     else:

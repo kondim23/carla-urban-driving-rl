@@ -17,7 +17,7 @@ import torch
 
 from ppo_implementation.ppo_experiment import PPOExperiment
 from ppo_implementation.ppo_green_area import GreenArea
-from ppo_implementation.ppo_model import ALL_LAYERS
+from ppo_implementation.ppo_model import ALL_LAYERS, JUNCTION_LAYERS
 from ppo_implementation.ppo_navigator import plan_turn
 from ppo_implementation.ppo_reward import RewardV2
 from ppo_implementation.ppo_trainer import CustomPPOLearner, SignalAdvantages, get_signal_rows
@@ -30,7 +30,7 @@ from tests.test_stages import TestNewInputs, TestSignalLayers
 DRIVE_ON = load("ppo_config_local_v38.yaml")
 LEFT, RIGHT = (load("ppo_config_local_v{}.yaml".format(number)) for number in (42, 46))
 LATER, LINE = (load("ppo_config_local_v{}.yaml".format(number)) for number in (43, 45))
-EDGE = load("ppo_config_local_v44.yaml")
+EDGE, JUNCTIONS = (load("ppo_config_local_v{}.yaml".format(number)) for number in (44, 47))
 TURNS = copy.deepcopy(LEFT)
 TURNS["model"]["train_only_turns"] = True
 
@@ -346,6 +346,218 @@ class TestLineInput(unittest.TestCase):
         wrong["others"]["next_turn_input"] = False
         with self.assertRaises(ValueError):
             PPOExperiment(wrong)
+
+
+class TestLineTarget(unittest.TestCase):
+    def test_values(self):
+        for side, sign in (("left", -1), ("right", 1)):
+            area = make_area(side, before=20)
+            self.assertTrue(np.allclose(move(area, 3).get_line_target(), 0, atol=1e-4))
+            self.assertTrue(np.allclose(move(area, 3.5, right=0.5).get_line_target(), [0.5, 0, 0], atol=1e-4))
+            self.assertGreater(sign * move(area, area.junction[0] + 1).get_line_target()[2], 0.5)
+            position, heading = move(area, 3).car
+            yaw = math.atan2(heading[1], heading[0]) + math.radians(5)
+            area.car = position, np.array([math.cos(yaw), math.sin(yaw)])
+            self.assertTrue(np.allclose(area.get_line_target(), [0, 0.5, 0], atol=1e-3), area.get_line_target())
+
+
+class TestJunctionNetwork(unittest.TestCase):
+    """v47: a second network drives inside the junctions, and learns. The old one drives everywhere else"""
+    FOLLOW = [([1, 0, 0, 0], [0, 0]), ([1, 0, 0, 0], [1, 0]), ([1, 0, 0, 0], [0, 1])]
+    INSIDE = [([0, 1, 0, 0], [0, 0]), ([0, 0, 1, 0], [0, 0]), ([0, 0, 0, 1], [0, 0])]
+
+    @staticmethod
+    def get_obs(cases, count=1):
+        cases = [TestSignalLayers.get_obs(*case, count) for case in cases]
+        obs = {name: torch.cat([case[name] for case in cases]) for name in cases[0]}
+        rows = len(obs["command"])
+        torch.manual_seed(9)
+        obs["image"] = torch.randint(0, 4096, obs["image"].shape, dtype=torch.int16)
+        return {**obs, "next_turn": torch.eye(4)[torch.arange(rows) % 4], "line_target": torch.randn(rows, 3)}
+
+    @staticmethod
+    def make():
+        """As after a training"""
+        old, new = TestNewInputs.make(LATER, 0), TestNewInputs.make(JUNCTIONS, 1)
+        with torch.no_grad():
+            for weights in [*old.policy_net.outputs.parameters(), *old.value_net.outputs.parameters()]:
+                weights += 0.05 * torch.randn_like(weights)
+        new.load_with_new_inputs(old)
+        return old, new
+
+    def learn(self, model, obs, steps=3, exercise=True):
+        optimiser = torch.optim.Adam([weights for weights in model.parameters() if weights.requires_grad], lr=0.01)
+        for _ in range(steps):
+            optimiser.zero_grad()
+            out = model._forward_train({"obs": obs})
+            loss = out["action_dist_inputs"].square().sum()
+            (loss + out["line_error"].square().sum() if exercise else loss).backward()
+            optimiser.step()
+
+    def test_same_outside(self):
+        """Exactly the same outside the junctions, also after a training and with new picture layers"""
+        old, new = self.make()
+        obs = [self.get_obs([case]) for case in self.FOLLOW]
+        with torch.no_grad():
+            before = [old._forward({"obs": o})["action_dist_inputs"] for o in obs]
+        self.learn(new, self.get_obs(self.FOLLOW + self.INSIDE))
+        new.junction_net.start_new_features()
+        with torch.no_grad():
+            for a, o in zip(before, obs):
+                self.assertTrue(torch.equal(a, new._forward({"obs": o})["action_dist_inputs"]))
+        for name, value in old.policy_net.state_dict().items():
+            self.assertTrue(torch.equal(value, new.policy_net.state_dict()[name]), name)
+
+    def test_start(self):
+        """Left and right start as their old layers, and straight on as the one that follows the lane"""
+        old, new = self.make()
+        obs = self.get_obs(self.INSIDE)
+        same = {**obs, "command": torch.tensor([[0.0, 1, 0, 0], [0, 0, 1, 0], [1, 0, 0, 0]])}
+        with torch.no_grad():
+            a, b = old._forward({"obs": same})["action_dist_inputs"], new._forward({"obs": obs})["action_dist_inputs"]
+        self.assertTrue(torch.allclose(a, b, atol=1e-5))
+        self.assertGreater(float((b[0] - b[1]).abs().max()), 1e-3)
+        again = TestNewInputs.make(JUNCTIONS, 2)  # going on with a trained one does not copy again
+        with torch.no_grad():
+            new.junction_net.outputs[1].bias += 1
+        again.load_with_new_inputs(new)
+        for name, value in new.state_dict().items():
+            self.assertTrue(torch.equal(value, again.state_dict()[name]), name)
+
+    def test_training_is_driving(self):
+        """A mixed batch gives the same outputs in the training as one decision after the other while driving"""
+        _, new = self.make()
+        obs = self.get_obs([self.INSIDE[0], self.FOLLOW[0], self.INSIDE[2], self.FOLLOW[1], self.INSIDE[1]])
+        with torch.no_grad():
+            single = torch.cat([new._forward({"obs": {name: value[i:i + 1] for name, value in obs.items()}})
+                                ["action_dist_inputs"] for i in range(5)])
+            mixed = new._forward({"obs": obs})["action_dist_inputs"]
+            train = new._forward_train({"obs": obs})
+            given = new._forward_train({"obs": obs, "action_dist_inputs": single})
+            values = new.run(new.value_net, obs)
+            self.assertTrue(torch.allclose(values, new.run_after_first(new.value_net, obs, train["embeddings"]), atol=1e-5))
+        for outputs in (mixed, train["action_dist_inputs"], given["action_dist_inputs"]):
+            self.assertTrue(torch.allclose(single, outputs, atol=1e-5))
+        self.assertEqual(train["line_rows"].tolist(), [True, False, True, False, True])
+
+    def test_exercise_never_drives(self):
+        """Neither the right answer nor the guess changes what the car does. The guess knows the asked lane"""
+        _, new = self.make()
+        obs = self.get_obs(self.INSIDE)
+        with torch.no_grad():
+            before = new._forward({"obs": obs})["action_dist_inputs"]
+            guess = new._forward_train({"obs": obs})["line_error"]
+            self.assertTrue(torch.equal(before, new._forward({"obs": {**obs, "line_target": 9 * obs["line_target"]}})
+                                        ["action_dist_inputs"]))
+            other = {**obs, "next_turn": obs["next_turn"].flip(1)}
+            self.assertFalse(torch.allclose(guess, new._forward_train({"obs": other})["line_error"]))
+            for weights in new.junction_net.exercise.parameters():
+                weights += 1
+            self.assertTrue(torch.equal(before, new._forward({"obs": obs})["action_dist_inputs"]))
+        self.assertNotIn("line_target", new.extra_inputs)
+
+    def test_what_learns(self):
+        _, new = self.make()
+        before = {name: value.clone() for name, value in new.state_dict().items()}
+        self.learn(new, self.get_obs(self.FOLLOW + self.INSIDE[:1]), exercise=False)
+        changed = {name for name, value in new.state_dict().items() if not torch.equal(value, before[name])}
+        self.assertTrue(all(name.startswith(("junction_net.features", "junction_net.outputs.0")) for name in changed))
+        self.assertEqual(len([name for name in changed if "features" in name]),
+                         len([name for name in before if name.startswith("junction_net.features")]))
+        self.learn(new, self.get_obs(self.INSIDE))
+        changed = {name.split(".")[2] for name, value in new.state_dict().items()
+                   if name.startswith("junction_net.outputs") and not torch.equal(value, before[name])}
+        self.assertEqual(changed, {"0", "1", "2"})
+        self.learn(new, self.get_obs(self.FOLLOW[:1]), steps=0)  # a batch without a junction works too
+        self.assertNotIn("line_error", new._forward_train({"obs": self.get_obs(self.FOLLOW)}))
+
+    def test_exercise_learns(self):
+        """Its error falls, and it reaches the picture layers"""
+        _, new = self.make()
+        obs = self.get_obs(self.INSIDE)
+        first = float(new._forward_train({"obs": obs})["line_error"].detach().square().mean())
+        new.zero_grad()
+        new._forward_train({"obs": obs})["line_error"].square().mean().backward()
+        self.assertGreater(float(new.junction_net.features[1].weight.grad.abs().sum()), 0)
+        self.assertIsNone(new.junction_net.outputs[0].weight.grad)
+        optimiser = torch.optim.Adam(new.junction_net.parameters(), lr=0.001)
+        for _ in range(15):
+            optimiser.zero_grad()
+            error = new._forward_train({"obs": obs})["line_error"].square().mean()
+            error.backward()
+            optimiser.step()
+        self.assertLess(float(error), 0.5 * first)
+
+    def test_rows(self):
+        batch = {"obs": {"command": torch.eye(4), "lane_change": torch.zeros(4, 2)}}
+        self.assertEqual(get_signal_rows(batch, "junctions").tolist(), [False, True, True, True])
+        new = TestNewInputs.make(JUNCTIONS, 0)
+        self.assertEqual(CustomPPOLearner.get_rows(new), "junctions")
+        before = [layer.bias.clone() for layer in new.junction_net.outputs]
+        locked = new.policy_net.outputs[0].bias.clone()
+        new.raise_randomness(0.3)
+        for a, layer in zip(before, new.junction_net.outputs):
+            self.assertTrue(torch.allclose(layer.bias - a, torch.tensor([0, 0, 0.3, 0.3]), atol=1e-6))
+        self.assertTrue(torch.equal(locked, new.policy_net.outputs[0].bias))
+
+    def test_new_weights_for_unused(self):
+        """Results that are never above 0 get new weights, and the network still drives the same"""
+        _, new = self.make()
+        net = new.junction_net
+        with torch.no_grad():
+            last = [layer for layer in net.features if isinstance(layer, torch.nn.Conv2d)][-1]
+            last.bias[:200] = -1e6
+            obs = self.get_obs(self.INSIDE)
+            seen = net.features(new.prepare(obs["image"])).flatten(1).max(0).values > 0
+            before = new._forward({"obs": obs})["action_dist_inputs"]
+            net.start_new_features(seen)
+            self.assertTrue(torch.allclose(before, new._forward({"obs": obs})["action_dist_inputs"], atol=1e-5))
+            now = net.features(new.prepare(obs["image"])).flatten(1).max(0).values > 0
+        self.assertFalse(seen[:200].any())
+        self.assertGreater(int(now[:200].sum()), 50)
+
+    def test_renewed_once(self):
+        """In the first update, without a change of the driving. Not again after that or after going on"""
+        _, new = self.make()
+        obs = self.get_obs(self.INSIDE)
+        rows = {**obs, "image": torch.arange(12).reshape(3, 4)}
+        with torch.no_grad():
+            [layer for layer in new.junction_net.features if isinstance(layer, torch.nn.Conv2d)][-1].bias[:200] = -1e6
+            before = new._forward({"obs": obs})["action_dist_inputs"]
+            new._forward_train({"obs": obs})  # without the pictures of an update
+            self.assertFalse(new.junction_net.is_renewed)
+            new.pictures = obs["image"].flatten(0, 1)
+            out = new._forward_train({"obs": rows})["action_dist_inputs"]
+            self.assertTrue(new.junction_net.is_renewed)
+            self.assertTrue(torch.allclose(before, out, atol=1e-5))
+            self.assertTrue(torch.allclose(before, new._forward({"obs": obs})["action_dist_inputs"], atol=1e-5))
+        again = TestNewInputs.make(JUNCTIONS, 2)
+        again.load_with_new_inputs(new)
+        again.pictures = new.pictures
+        weights = {name: value.clone() for name, value in again.junction_net.state_dict().items()}
+        with torch.no_grad():
+            again._forward_train({"obs": rows})
+        for name, value in again.junction_net.state_dict().items():
+            self.assertTrue(torch.equal(value, weights[name]), name)
+
+    def test_settings(self):
+        others = copy.deepcopy(JUNCTIONS["env_config"])
+        self.assertTrue(others["experiment"]["others"].pop("line_target"))
+        drives = others["experiment"]["hero"]["random_start"]["turn_drives"]
+        self.assertEqual(drives["sides"], ["left", "right", "straight"])
+        drives["sides"] = ["left"]
+        self.assertEqual(others, LATER["env_config"])
+        self.assertEqual(JUNCTIONS["training"], LINE["training"])
+        self.assertEqual(JUNCTION_LAYERS, ("left", "right", "straight"))
+        for change in ({"train_only_turns": "left"}, {"signal_layers": False}):
+            wrong = copy.deepcopy(JUNCTIONS)
+            wrong["model"].update(change)
+            with self.assertRaises(ValueError):
+                TestNewInputs.make(wrong, 0)
+        wrong = copy.deepcopy(JUNCTIONS)
+        wrong["env_config"]["experiment"]["others"]["line_target"] = False
+        with self.assertRaises(ValueError):
+            TestNewInputs.make(wrong, 0)
 
 
 class TestTurnLayers(unittest.TestCase):

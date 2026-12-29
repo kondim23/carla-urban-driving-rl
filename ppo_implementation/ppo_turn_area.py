@@ -20,6 +20,8 @@ BEND_LENGTH = 4.0  # m of the line that tell how much it bends at a place
 STEP = 0.5  # m between the places with a speed limit
 LOOK_AHEAD = ((5.0, 2.0), (10.0, 5.0))  # m further on the line, and the m to the side that the network gets as 1
 MAX_LINE = 5.0  # largest value of the line as an input
+BEND_AHEAD = 8.0  # m
+LINE_SCALE = 1.0, 10.0, 20.0  # m, degrees, degrees
 
 
 class TurnArea(GreenArea):
@@ -113,6 +115,18 @@ class TurnArea(GreenArea):
         values = [(self.offset + self.error[0]) / 2.0, angle / math.radians(20.0)]
         values += [(self.get_point(self.along + meters) - position) @ right / scale for meters, scale in LOOK_AHEAD]
         return np.clip(np.array(values, dtype=np.float32), -MAX_LINE, MAX_LINE)
+
+    def get_line_target(self):
+        """
+        What the line exercise asks for, see JunctionNetwork: meters from the line to the car, the angle to the line and how
+        much the line turns in the next BEND_AHEAD meters. To the right positive, each divided by its number in LINE_SCALE
+        """
+        position, heading = self.car
+        yaw = np.unwrap(np.arctan2(self.directions[:, 1], self.directions[:, 0]))
+        now, later = np.interp([self.along, self.along + BEND_AHEAD], self.places, yaw)
+        angle = (math.atan2(heading[1], heading[0]) - now + math.pi) % (2 * math.pi) - math.pi
+        values = np.array([self.offset, math.degrees(angle), math.degrees(later - now)]) / LINE_SCALE
+        return np.clip(values, -MAX_LINE, MAX_LINE).astype(np.float32)
 
     def get_next_vector(self):
         """The direction at the junction after this one"""
