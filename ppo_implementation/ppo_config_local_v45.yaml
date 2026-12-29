@@ -1,0 +1,20 @@
+# Local settings for the fourth stage: left turns with the line of the navigator as an input. The network gets the distance and
+# the angle to the line and two points of it further on, always for the lane of this drive. The weights of the new inputs start
+# at 0, and only the layer for left turns uses them. Each round has four times more decisions, because one turn is short and
+# 400 decisions hold only 8 of them. The rest is the same as in ppo_config_local_v43.yaml. Start it from a network of
+# ppo_config_local_v42.yaml with --start-from
+base: "ppo_config_local_v43.yaml"
+
+env_runners:
+  rollout_fragment_length: 1600
+
+training:
+  train_batch_size_per_learner: 1600
+  minibatch_size: 128  # as many steps of the optimiser in each round as before
+
+env_config:
+  experiment:
+    others:
+      line_input: True
+      turn_line:
+        position_error: [0.0, 0.0]  # m and degrees, for the gap to a real car. For example [0.2, 2.0]

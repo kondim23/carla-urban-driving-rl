@@ -28,12 +28,9 @@ from tests.test_navigator import make_lane
 from tests.test_stages import TestNewInputs, TestSignalLayers
 
 DRIVE_ON = load("ppo_config_local_v38.yaml")
-LEFT = load("ppo_config_local_v42.yaml")
-LATER = load("ppo_config_local_v43.yaml")
+LEFT, RIGHT = (load("ppo_config_local_v{}.yaml".format(number)) for number in (42, 46))
+LATER, LINE = (load("ppo_config_local_v{}.yaml".format(number)) for number in (43, 45))
 EDGE = load("ppo_config_local_v44.yaml")
-RIGHT = copy.deepcopy(LATER)  # the same for the other side
-RIGHT["env_config"]["experiment"]["hero"]["random_start"]["turn_drives"]["sides"] = ["right"]
-RIGHT["model"]["train_only_turns"] = "right"
 TURNS = copy.deepcopy(LEFT)
 TURNS["model"]["train_only_turns"] = True
 
@@ -250,7 +247,19 @@ class TestTurnDrives(unittest.TestCase):
         self.assertIn("next_turn", PPOExperiment(experiment).get_observation_space().spaces)
         self.assertNotIn("next_turn", PPOExperiment(DRIVE_ON["env_config"]["experiment"]).get_observation_space().spaces)
         self.assertEqual(TURNS["training"], DRIVE_ON["training"])
+        right = copy.deepcopy(RIGHT)
+        self.assertEqual(right["env_config"]["experiment"]["hero"]["random_start"]["turn_drives"].pop("sides"), ["right"])
         self.assertEqual(starts["turn_drives"]["sides"], ["left"])
+        right["env_config"]["experiment"]["hero"]["random_start"]["turn_drives"]["sides"] = ["left"]
+        self.assertEqual((right["env_config"], right["training"]), (LINE["env_config"], LINE["training"]))
+        line = copy.deepcopy(LINE)
+        others = line["env_config"]["experiment"]["others"]
+        self.assertTrue(others.pop("line_input"))
+        self.assertEqual(others["turn_line"].pop("position_error"), [0, 0])
+        self.assertEqual(line["env_config"], LATER["env_config"])
+        self.assertEqual((line["model"], line["start_from"]), (LATER["model"], LATER["start_from"]))
+        batch = [line["training"][name] for name in ("train_batch_size_per_learner", "minibatch_size")]
+        self.assertEqual((batch, line["env_runners"]["rollout_fragment_length"]), ([1600, 128], 1600))
         later = copy.deepcopy(LATER)
         self.assertEqual(later["env_config"]["experiment"]["others"]["turn_line"].pop("command_before"), 0)
         self.assertEqual(later["start_from"], {**LEFT["start_from"], "extra_log_std": 0.0})
@@ -258,6 +267,83 @@ class TestTurnDrives(unittest.TestCase):
         self.assertEqual((later["env_config"], later["model"]), (LEFT["env_config"], LEFT["model"]))
         wrong = copy.deepcopy(experiment)
         del wrong["others"]["turn_line"]
+        with self.assertRaises(ValueError):
+            PPOExperiment(wrong)
+
+
+class TestLineInput(unittest.TestCase):
+    def test_values(self):
+        """On the straight road before the turn: to the right of the line and turned to the right are positive"""
+        for side, sign in (("left", -1), ("right", 1)):
+            area = make_area(side, before=20)
+            self.assertTrue(np.allclose(move(area, 3).get_line_vector(), 0, atol=1e-5))
+            values = move(area, 3.5, right=1).get_line_vector()
+            self.assertTrue(np.allclose(values, [0.5, 0, -0.5, -0.2], atol=1e-5), values)
+            start = area.junction[0]
+            ahead = move(area, start).get_line_vector()
+            self.assertTrue(sign * ahead[2] > 0.1 and sign * ahead[3] > 0.2, ahead)  # the line turns to this side
+            self.assertLess(abs(ahead).max(), 1.5)
+
+    def test_angle(self):
+        area = move(make_area("left", before=20), 3)
+        position, heading = area.car
+        yaw = math.atan2(heading[1], heading[0]) + math.radians(10)
+        area.car = position, np.array([math.cos(yaw), math.sin(yaw)])
+        values = area.get_line_vector()  # turned to the right, so the line ahead is on the left
+        self.assertTrue(np.allclose(values, [0, 0.5, -5 * math.sin(math.radians(10)) / 2,
+                                             -10 * math.sin(math.radians(10)) / 5], atol=1e-4), values)
+
+    def test_far(self):
+        """After the end the line goes straight on, and far away the values stay inside the limits"""
+        area = make_area("left")
+        self.assertTrue(np.allclose(move(area, area.places[-1] - 1).get_line_vector(), 0, atol=1e-2))
+        self.assertLessEqual(abs(move(area, area.places[-1] - 3, right=40).get_line_vector()).max(), 5)
+
+    def test_position_error(self):
+        """Changes only what the network gets, not the place that the reward uses"""
+        area = move(make_area("left", before=20), 3)
+        self.assertEqual(area.error, [0, 0])
+        places = []
+        for _ in range(200):
+            area = move(make_area("left", before=20, position_error=(0.2, 2)), 3)
+            self.assertAlmostEqual(area.offset, 0, places=5)
+            places.append(area.get_line_vector()[:2])
+        self.assertTrue((np.abs(places).max(axis=0) <= [0.1001, 0.1001]).all())
+        self.assertTrue((np.abs(places).max(axis=0) > [0.08, 0.08]).all())
+
+    def test_error_moves_all(self):
+        """An error of 1 m gives the same values as a car that is 1 m further to the right"""
+        area = move(make_area("left", before=20), 3)
+        area.error = [1.0, 0.0]
+        self.assertTrue(np.allclose(area.get_line_vector(), [0.5, 0, -0.5, -0.2], atol=1e-5))
+
+    def test_network(self):
+        """The line changes nothing at first. After a training only the layer for left turns uses it"""
+        old, new = TestNewInputs.make(LEFT, 0), TestNewInputs.make(LINE, 1)
+        self.assertEqual(new.extra_inputs[-2:], ["next_turn", "line"])
+        new.load_with_new_inputs(old)
+        cases = [TestSignalLayers.get_obs(command, signal) for command, signal in (
+            ([1, 0, 0, 0], [0, 0]), ([0, 1, 0, 0], [0, 0]), ([0, 0, 1, 0], [0, 0]), ([1, 0, 0, 0], [1, 0]), ([1, 0, 0, 0], [0, 1]))]
+        obs = {name: torch.cat([case[name] for case in cases]) for name in cases[0]}
+        rows = len(obs["command"])
+        obs["next_turn"], obs["line"] = torch.eye(4)[torch.arange(rows) % 4], torch.randn(rows, 4)
+        with torch.no_grad():
+            for name in ("policy_net", "value_net"):
+                self.assertTrue(torch.allclose(old.run(getattr(old, name), obs), new.run(getattr(new, name), obs), atol=1e-6))
+        optimiser = torch.optim.Adam([w for w in new.parameters() if w.requires_grad], lr=0.01)
+        for _ in range(3):
+            optimiser.zero_grad()
+            new._forward_train({"obs": obs})["action_dist_inputs"].square().sum().backward()
+            optimiser.step()
+        for number, layer in enumerate(new.policy_net.outputs):
+            used = [float(part.weight[:, -4:].detach().abs().sum()) for part in (layer, layer.hidden)]
+            self.assertEqual([value > 0 for value in used], [number == 1] * 2, (number, used))
+
+    def test_settings(self):
+        space = PPOExperiment(LINE["env_config"]["experiment"]).get_observation_space().spaces
+        self.assertEqual(space["line"].shape, (4,))
+        wrong = copy.deepcopy(LINE["env_config"]["experiment"])
+        wrong["others"]["next_turn_input"] = False
         with self.assertRaises(ValueError):
             PPOExperiment(wrong)
 
@@ -326,7 +412,7 @@ class TestTurnLayers(unittest.TestCase):
         self.assertTrue(all(weights.requires_grad for weights in model.value_net.parameters()))
 
     def test_one_side(self):
-        """Only one layer learns. The second training keeps what the first one has learned"""
+        """v42 and v46: only one layer learns. The second training keeps what the first one has learned"""
         old = TestNewInputs.make(DRIVE_ON, 0)
         left, right = TestNewInputs.make(LEFT, 1), TestNewInputs.make(RIGHT, 2)
         left.load_with_new_inputs(old)
@@ -338,7 +424,11 @@ class TestTurnLayers(unittest.TestCase):
             left.policy_net.outputs[1].bias += 1
         right.load_with_new_inputs(left)
         for name, value in left.state_dict().items():
-            self.assertTrue(torch.equal(value, right.state_dict()[name]), name)
+            new = right.state_dict()[name]
+            if new.shape != value.shape:  # the line is a new input at the end, and changes nothing yet
+                self.assertEqual(float(new[:, value.shape[1]:].abs().sum()), 0)
+                new = new[:, :value.shape[1]]
+            self.assertTrue(torch.equal(value, new), name)
         batch = {"obs": {"command": torch.eye(4), "lane_change": torch.zeros(4, 2)}}
         self.assertEqual([get_signal_rows(batch, side).tolist().index(True) for side in ("left", "right")], [1, 2])
         self.assertEqual([get_signal_rows(batch, side).sum() for side in ("left", "right")], [1, 1])

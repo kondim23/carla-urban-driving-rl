@@ -14,7 +14,7 @@ from ppo_implementation.ppo_pictures import MAX_PACKED, pack_classes
 from ppo_implementation.ppo_reward import LIGHTS, RewardV2
 from ppo_implementation.ppo_reward_v3 import RewardV3
 from ppo_implementation.ppo_route import COMMANDS
-from ppo_implementation.ppo_turn_area import TurnArea
+from ppo_implementation.ppo_turn_area import LOOK_AHEAD, MAX_LINE, TurnArea
 
 
 SPEED_SCALE = 40.0  # km/h that the network gets as 1
@@ -113,6 +113,9 @@ class PPOExperiment(BaseExperiment):
         self.use_next_turn = self.config["others"].get("next_turn_input", False)  # see ppo_navigator.py
         if self.use_next_turn and not (self.use_lane_change and "turn_line" in options):
             raise ValueError("'next_turn_input' needs 'turn_line' and 'lane_change_input'")
+        self.use_line = self.config["others"].get("line_input", False)  # see get_line_vector() in ppo_turn_area.py
+        if self.use_line and not self.use_next_turn:
+            raise ValueError("'line_input' needs 'next_turn_input'")
         self.reward_scale = self.config["others"].get("reward_scale", 1.0)
 
     def update(self, core):
@@ -204,6 +207,8 @@ class PPOExperiment(BaseExperiment):
             spaces["lane_change"] = Box(0.0, 1.0, (len(LANE_CHANGES),), np.float32)
         if self.use_next_turn:
             spaces["next_turn"] = Box(0.0, 1.0, (len(NEXT_TURNS),), np.float32)
+        if self.use_line:
+            spaces["line"] = Box(-MAX_LINE, MAX_LINE, (2 + len(LOOK_AHEAD),), np.float32)
         return Dict(spaces) if len(spaces) > 1 else image_space
 
     def get_actions(self):
@@ -270,6 +275,10 @@ class PPOExperiment(BaseExperiment):
             observation["next_turn"] = (
                 self.reward_v2.green_area.get_next_vector() if isinstance(self.reward_v2.green_area, TurnArea)
                 else np.array([name == "far" for name in NEXT_TURNS], dtype=np.float32))
+        if self.use_line:
+            observation["line"] = (
+                self.reward_v2.green_area.get_line_vector() if isinstance(self.reward_v2.green_area, TurnArea)
+                else np.zeros(2 + len(LOOK_AHEAD), dtype=np.float32))
         return (observation if len(observation) > 1 else images), {}
 
     def get_speed(self, hero):

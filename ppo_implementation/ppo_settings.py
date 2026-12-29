@@ -103,9 +103,9 @@ def load_network(checkpoint, settings):
                 network.action_space.shape[0], experiment.get_action_space().shape[0]))
 
     expected = experiment.get_observation_space()
-    # A network without the inputs for lane changes or for the next turn also fits: they are the last ones, see ppo_model.py
+    # A network without the inputs for lane changes for the next turn or for the line also fits: they are the last ones, see ppo_model.py
     if isinstance(expected, Dict):
-        missing = {"lane_change", "next_turn"} - set(getattr(network.observation_space, "spaces", {}))
+        missing = {"lane_change", "next_turn", "line"} - set(getattr(network.observation_space, "spaces", {}))
         expected = Dict({name: space for name, space in expected.spaces.items() if name not in missing})
     if network.observation_space != expected:
         raise ValueError(
