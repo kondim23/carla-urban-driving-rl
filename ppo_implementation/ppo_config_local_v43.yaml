@@ -1,0 +1,12 @@
+# Local settings for the fourth stage: left turns, second part. The layer for the turn starts to drive at the junction and not
+# 5 m before it. The rest is the same as in ppo_config_local_v42.yaml. Start it from a network of that training with --start-from
+base: "ppo_config_local_v42.yaml"
+
+env_config:
+  experiment:
+    others:
+      turn_line:
+        command_before: 0  # m before the junction
+
+start_from:
+  extra_log_std: 0.0  # the training goes on, so the actions stay as random as they are

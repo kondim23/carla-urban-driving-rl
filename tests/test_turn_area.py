@@ -29,7 +29,8 @@ from tests.test_stages import TestNewInputs, TestSignalLayers
 
 DRIVE_ON = load("ppo_config_local_v38.yaml")
 LEFT = load("ppo_config_local_v42.yaml")
-RIGHT = copy.deepcopy(LEFT)  # the same for the other side
+LATER = load("ppo_config_local_v43.yaml")
+RIGHT = copy.deepcopy(LATER)  # the same for the other side
 RIGHT["env_config"]["experiment"]["hero"]["random_start"]["turn_drives"]["sides"] = ["right"]
 RIGHT["model"]["train_only_turns"] = "right"
 TURNS = copy.deepcopy(LEFT)
@@ -225,6 +226,11 @@ class TestTurnDrives(unittest.TestCase):
         self.assertNotIn("next_turn", PPOExperiment(DRIVE_ON["env_config"]["experiment"]).get_observation_space().spaces)
         self.assertEqual(TURNS["training"], DRIVE_ON["training"])
         self.assertEqual(starts["turn_drives"]["sides"], ["left"])
+        later = copy.deepcopy(LATER)
+        self.assertEqual(later["env_config"]["experiment"]["others"]["turn_line"].pop("command_before"), 0)
+        self.assertEqual(later["start_from"], {**LEFT["start_from"], "extra_log_std": 0.0})
+        later["env_config"]["experiment"]["others"]["turn_line"]["command_before"] = 5
+        self.assertEqual((later["env_config"], later["model"]), (LEFT["env_config"], LEFT["model"]))
         wrong = copy.deepcopy(experiment)
         del wrong["others"]["turn_line"]
         with self.assertRaises(ValueError):
