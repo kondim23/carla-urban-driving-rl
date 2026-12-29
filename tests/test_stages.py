@@ -62,6 +62,7 @@ NEW_LANE = load("ppo_config_local_v33.yaml")
 LEAN = load("ppo_config_local_v34.yaml")
 ALL_LAYERS = load("ppo_config_local_v35.yaml")
 LEAN_BACK = load("ppo_config_local_v36.yaml")
+MORE_RANDOM = load("ppo_config_local_v37.yaml")
 
 
 class TestSettings(unittest.TestCase):
@@ -1404,6 +1405,28 @@ class TestChangeHeading(unittest.TestCase):
                 else:
                     self.assertGreater(new["heading"], -6.0 * 3.1 / 180)
                 self.assertEqual({**new, "heading": 0}, {**old, "heading": 0})
+
+
+class TestMoreRandom(unittest.TestCase):
+    """More random actions only for the layers that learn"""
+
+    def test_settings(self):
+        new = copy.deepcopy(MORE_RANDOM)
+        self.assertEqual(new.pop("start_from"), {"extra_log_std": 0.5})
+        self.assertEqual(new, {k: v for k, v in LEAN.items() if k != "start_from"})
+
+    def test_only_layers_that_learn(self):
+        """A signal for a lane change: more random. Without one, the actions stay the same"""
+        model = TestNewInputs.make(MORE_RANDOM, 0)
+        for name, case in TestSignalLayers.CASES.items():
+            obs = TestSignalLayers.get_obs(*case)
+            with torch.no_grad():
+                before = model._forward({"obs": obs})["action_dist_inputs"]
+                model.raise_randomness(0.5)
+                after = model._forward({"obs": obs})["action_dist_inputs"]
+                model.raise_randomness(-0.5)
+            more = 0.5 if name >= 3 else 0.0
+            self.assertTrue(torch.allclose(after - before, torch.tensor([[0, 0, more, more]]), atol=1e-5), name)
 
 
 class TestLaneHeading(unittest.TestCase):

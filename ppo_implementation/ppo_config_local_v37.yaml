@@ -1,0 +1,7 @@
+# Local settings for the third stage with more random actions at the start, so that the car tries more lane changes. Only
+# the two last layers for a lane change get them. The rest is the same as in ppo_config_local_v34.yaml. Start it from a
+# network of the second stage with --start-from
+base: "ppo_config_local_v34.yaml"
+
+start_from:
+  extra_log_std: 0.5  # 1.65 times the standard deviation

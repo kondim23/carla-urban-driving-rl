@@ -276,14 +276,17 @@ class PPOModel(TorchRLModule, InferenceOnlyAPI, ValueFunctionAPI):
         self.load_state_dict(weights)  # stops here if a part is missing
 
     def raise_randomness(self, extra_log_std):
-        """Adds this number to the logarithm of the standard deviation of each action: more random actions"""
+        """
+        Adds this number to the logarithm of the standard deviation of each action: more random actions. Last layers that
+        are locked stay the same
+        """
         network = self.policy_net
         if not isinstance(network, CommandNetwork):
             outputs = [network[-2]]
         else:
             outputs = network.outputs if network.num_commands or network.has_all_layers else [network.output]
         with torch.no_grad():
-            for output in outputs:
+            for output in (layer for layer in outputs if layer.bias.requires_grad):
                 output.bias[self.action_space.shape[0]:] += extra_log_std
 
     def get_non_inference_attributes(self):
