@@ -208,6 +208,19 @@ class OneLaneArea(GreenArea):
         offset = position - flat(lane.transform.location)
         return abs(float(forward[0] * offset[1] - forward[1] * offset[0])) / float(np.linalg.norm(forward))
 
+    def get_lean_back(self, look_ahead, max_angle):
+        """
+        The best angle (radians) to the direction of the road, to the right if positive: towards the point 'look_ahead'
+        meters further on the centre of the lane. At most 'max_angle' degrees. None inside a junction
+        """
+        if self.lane is None:
+            return None
+        forward = flat(self.lane.transform.get_forward_vector())
+        offset = self.last - flat(self.lane.transform.location)
+        is_right = forward[0] * offset[1] - forward[1] * offset[0] > 0
+        angle = min(math.atan2(self.side, look_ahead), math.radians(max_angle))
+        return -angle if is_right else angle
+
     @staticmethod
     def get_distance(waypoint, position):
         return float(np.linalg.norm(flat(waypoint.transform.location) - position))

@@ -106,6 +106,7 @@ These settings of the v2 reward are optional:
 | `signal_off_at_line` | With `lane_change_share`: the network sees the signal only until the centre of the car is in the new lane. Then the layer that follows the lane drives |
 | `new_lane_after_line` | With `lane_change_share`: the old lane stops paying as soon as the centre of the car is in the new lane, also when the car comes back |
 | `change_heading` | With `lane_change_share`: from the signal until the centre of the car is in the new lane, the best heading is a lean to this lane. `cost`: for 180 degrees at each step, `look_ahead`: distance in meters of the point to drive to, `max_angle`: the largest lean in degrees |
+| `lane_heading` | With `one_lane`: the best heading is a lean back to the centre of the lane, with the same three settings as `change_heading`. Before the line of a lane change, `change_heading` counts instead |
 | `other_lane_seconds`, `other_lane_penalty` | Time to come back from another lane of the same direction, and the cost at the end of the episode after that |
 | `lane_centre_cost` | Cost at each step at the edge of the lane, instead of 1. With 0, every place on the side of the road of the car pays the same |
 
@@ -242,6 +243,7 @@ The settings files are in `ppo_implementation/`:
 | `ppo_config_local_v33.yaml` | Optional: the third stage where only the new lane pays after its line. It builds on v32 |
 | `ppo_config_local_v34.yaml` | Optional: the third stage where the car should lean to the new lane. It builds on v32 |
 | `ppo_config_local_v35.yaml` | Optional: the second stage where half of the drives start near the line and all layers learn. It builds on v25 |
+| `ppo_config_local_v36.yaml` | Optional: the second stage where the car should lean back to the centre of its lane. It builds on v35 |
 | `ppo_config_local_v2.yaml` | The v2 reward, the route and the added inputs, with one decision every 0.05 seconds. It builds on `ppo_config_local.yaml` |
 | `ppo_config_local.yaml` | Values for one computer with a small GPU: one simulator, one town (Town05), 30 other vehicles and a learning rate of 0.00005 |
 | `ppo_config.yaml` | The settings of the thesis, with five towns and 100 vehicles. This larger setup has not been tested yet with the current versions, and Town07 needs the additional maps of CARLA |

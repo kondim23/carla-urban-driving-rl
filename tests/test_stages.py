@@ -61,6 +61,7 @@ OFF_AT_LINE = load("ppo_config_local_v32.yaml")
 NEW_LANE = load("ppo_config_local_v33.yaml")
 LEAN = load("ppo_config_local_v34.yaml")
 ALL_LAYERS = load("ppo_config_local_v35.yaml")
+LEAN_BACK = load("ppo_config_local_v36.yaml")
 
 
 class TestSettings(unittest.TestCase):
@@ -1403,6 +1404,70 @@ class TestChangeHeading(unittest.TestCase):
                 else:
                     self.assertGreater(new["heading"], -6.0 * 3.1 / 180)
                 self.assertEqual({**new, "heading": 0}, {**old, "heading": 0})
+
+
+class TestLaneHeading(unittest.TestCase):
+    """Beside the centre of the lane, the best heading is a lean back to it"""
+
+    def test_settings(self):
+        new = copy.deepcopy(LEAN_BACK)
+        self.assertEqual(new["env_config"]["experiment"]["others"].pop("lane_heading"),
+                         {"cost": 6.0, "look_ahead": 8.0, "max_angle": 15.0})
+        self.assertEqual(new, ALL_LAYERS)
+        self.assertIsNone(PPOExperiment(ALL_LAYERS["env_config"]["experiment"]).reward_v2.lane_heading)
+        new["env_config"]["experiment"]["others"].update(lane_heading={}, one_lane=False, between_junctions=False)
+        with self.assertRaises(ValueError):
+            PPOExperiment(new["env_config"]["experiment"])
+
+    @staticmethod
+    def get_terms(settings, y, degrees, yaw=0.0):
+        """One step at 'y' meters to the right of the centre, 'degrees' to the right"""
+        reward = PPOExperiment(settings["env_config"]["experiment"]).reward_v2
+        reward.rules = {**reward.rules, "obstacles": False}
+        turn = math.radians(yaw)
+        road = carla.Transform(carla.Location(x=6.0, y=0.0), carla.Rotation(yaw=yaw))
+        place = carla.Location(x=6.0 - y * math.sin(turn), y=y * math.cos(turn))
+        area = OneLaneArea(StraightRoad(), carla.Location(x=5, y=0), between_junctions=True)
+        area.lane = SimpleNamespace(transform=road, lane_width=3.5)
+        area.last, area.outside_area = np.array([place.x, place.y]), 0.0
+        area.direction = np.array([math.cos(turn), math.sin(turn)])
+        area.measure(area.last)
+        reward.route, reward.green_area, reward.outside, reward.returned = None, area, area.outside, 0.0
+        transform = carla.Transform(place, carla.Rotation(yaw=yaw + degrees))
+        hero = mock.Mock(get_location=lambda: transform.location, get_transform=lambda: transform)
+        reward.missed_turn = reward.crossed_red = reward.done_other_lane = False
+        reward.last_location, reward.last_speed = None, 0.0
+        with mock.patch.object(reward, "get_thesis_target", lambda *args: 20.0):
+            return reward.compute(mock.Mock(hero=hero, map=StraightRoad()), 15.0, 0.0, False, False, False, False)[0]
+
+    def test_best_heading(self):
+        """To the left on the right side and the other way round, 0 in the centre, also in a curve"""
+        for yaw in (0.0, 40.0, -170.0):
+            for y in (-3.0, -1.5, -0.5, 0.0, 0.5, 1.5, 3.0):
+                best = -math.copysign(min(15.0, math.degrees(math.atan2(abs(y), 8.0))), y)
+                self.assertAlmostEqual(self.get_terms(LEAN_BACK, y, best, yaw)["heading"], 0.0, places=4)
+                for more in (-9, 9):
+                    self.assertAlmostEqual(
+                        self.get_terms(LEAN_BACK, y, best + more, yaw)["heading"], -6.0 * 9 / 180, places=4)
+
+    def test_only_the_heading(self):
+        """All other parts of the reward stay the same"""
+        for y, degrees in ((0.0, 5), (1.0, -8), (-1.5, 3), (2.0, -10)):
+            new, old = (self.get_terms(settings, y, degrees) for settings in (LEAN_BACK, ALL_LAYERS))
+            self.assertAlmostEqual(old["heading"], -abs(degrees) / 180, places=4)
+            self.assertEqual({**new, "heading": 0}, {**old, "heading": 0})
+
+    def test_with_a_lane_change(self):
+        """Before the line, the lean of the lane change counts, and after it the one of the lane"""
+        settings = copy.deepcopy(LEAN)
+        settings["env_config"]["experiment"]["others"]["lane_heading"] = {
+            "cost": 3.0, "look_ahead": 8.0, "max_angle": 15.0}
+        get = TestChangeHeading.get_heading_terms
+        self.assertAlmostEqual(get(settings, "right", 0.5, 15)["heading"], 0.0, places=4)
+        self.assertAlmostEqual(get(settings, "right", 0.5, 6)["heading"], -6.0 * 9 / 180, places=4)
+        lean = math.degrees(math.atan2(1.0, 8.0))
+        for side in ("left", "right"):
+            self.assertAlmostEqual(get(settings, side, 2.5, lean, crossed=True)["heading"], 0.0, places=4)
 
 
 class TestDeepLayers(unittest.TestCase):

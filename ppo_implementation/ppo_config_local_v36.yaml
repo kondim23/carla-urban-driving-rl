@@ -1,0 +1,12 @@
+# Local settings for the second stage, where the best heading beside the centre of the lane is a lean back to it: to a
+# point some meters ahead on its centre, along the road. The car pays for the angle to this heading. The rest is the same
+# as in ppo_config_local_v35.yaml. Start it from a network of the second stage with --start-from
+base: "ppo_config_local_v35.yaml"
+
+env_config:
+  experiment:
+    others:
+      lane_heading:
+        cost: 6.0  # for 180 degrees, at each step. Without this setting the heading costs 1, compared with the lane
+        look_ahead: 8.0  # m
+        max_angle: 15.0  # degrees
