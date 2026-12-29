@@ -1,0 +1,22 @@
+# Local settings for the fourth stage: left turns, where the new layer starts to drive exactly at the junction from the first
+# round on. Every drive starts 10 to 15 m before the junction, already moving, so the car always has to enter the turn itself.
+# Each round has 1,600 decisions, because one turn is short and 400 decisions hold only 8 of them. The rest is the same as in
+# ppo_config_local_v42.yaml. Start it from a network of ppo_config_local_v38.yaml with --start-from
+base: "ppo_config_local_v42.yaml"
+
+env_runners:
+  rollout_fragment_length: 1600
+
+training:
+  train_batch_size_per_learner: 1600
+
+env_config:
+  experiment:
+    hero:
+      random_start:
+        turn_drives:
+          later_share: 0.0  # no starts in the turn
+          meters_before: [10, 15]
+    others:
+      turn_line:
+        command_before: 0  # m before the junction, where the new layer starts to drive

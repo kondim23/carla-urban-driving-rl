@@ -26,7 +26,7 @@ SPEED = 10.0, 18.0  # km/h
 
 class TurnDrives:
     def __init__(self, map_, test_junctions=(), later_share=0.5, command_before=5, own_ways=False,
-                 blocked_ways=(), sides=("left", "right"), backward_rounds=None):
+                 blocked_ways=(), sides=("left", "right"), backward_rounds=None, meters_before=(BEFORE, BEFORE)):
         """
         'test_junctions': their turns are not for the training. 'later_share': of the drives that start between
         'command_before' meters before the junction and LAST_PLACE. 'blocked_ways': [road, lane] before the junction, where
@@ -34,8 +34,12 @@ class TurnDrives:
         'sides': of the drives, in turns. 'backward_rounds': two rounds of the training. Until the first one, all drives start
         between FIRST_PLACE and LAST_PLACE of the way through the junction. From there on the earliest start moves back
         evenly, until it is 15 m before the junction in the second round. After it, 'later_share' counts
+        'meters_before': the shortest and the longest way to the junction, for the drives that start before it. At most BEFORE
         """
         self.later_share = later_share
+        self.meters_before = meters_before
+        if not 0 < meters_before[0] <= meters_before[1] <= BEFORE:
+            raise ValueError("Wrong 'meters_before': {}".format(meters_before))
         self.command_before = command_before
         self.turns = {"left": [], "right": []}
         self.test_turns = {"left": [], "right": []}
@@ -104,7 +108,7 @@ class TurnDrives:
             return turn, random.uniform(earliest, LAST_PLACE * len(turn.way))
         if random.random() < self.later_share:
             return turn, random.uniform(-self.command_before, LAST_PLACE * len(turn.way))
-        return turn, -BEFORE
+        return turn, -random.uniform(*self.meters_before)
 
     def add_next_turn(self, turn, next_turn=None, choose=random.choice):
         """

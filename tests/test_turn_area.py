@@ -30,6 +30,7 @@ from tests.test_stages import TestNewInputs, TestSignalLayers
 DRIVE_ON = load("ppo_config_local_v38.yaml")
 LEFT = load("ppo_config_local_v42.yaml")
 LATER = load("ppo_config_local_v43.yaml")
+EDGE = load("ppo_config_local_v44.yaml")
 RIGHT = copy.deepcopy(LATER)  # the same for the other side
 RIGHT["env_config"]["experiment"]["hero"]["random_start"]["turn_drives"]["sides"] = ["right"]
 RIGHT["model"]["train_only_turns"] = "right"
@@ -205,6 +206,14 @@ class TestTurnDrives(unittest.TestCase):
         self.assertEqual({turn.wanted for turn, _ in chosen}, {1})
         self.assertFalse(any(turn.next_turn == {"left": "right", "right": "left"}[turn.side] for turn, _ in chosen))
 
+    def test_all_before(self):
+        """v44: no drive starts in the turn, and the way to the junction is 10 to 15 m long"""
+        _, chosen = self.make(later_share=0.0, meters_before=[10, 15])
+        places = np.array([place for _, place in chosen])
+        self.assertTrue(-15 <= places.min() < -14.5 and -10.5 < places.max() <= -10)
+        with self.assertRaises(ValueError):
+            self.make(meters_before=[10, 16])
+
     def test_start(self):
         turn = plan_turn(make_lane("left", 1, 2, {1: [1]}), "left")
         self.assertAlmostEqual(TurnDrives.get_start(turn, -15, exact=True).location.x, 35, delta=1.1)
@@ -214,6 +223,22 @@ class TestTurnDrives(unittest.TestCase):
                 start = TurnDrives.get_start(turn, place)
                 self.assertLessEqual(start.location.distance(exact.location), 0.51)
                 self.assertLessEqual(abs(start.rotation.yaw - exact.rotation.yaw), 5.01)
+
+    def test_edge(self):
+        """v44: as v42, but the new layer starts at the junction, all drives start before it, with longer rounds"""
+        edge = copy.deepcopy(EDGE)
+        drives = edge["env_config"]["experiment"]["hero"]["random_start"]["turn_drives"]
+        line = edge["env_config"]["experiment"]["others"]["turn_line"]
+        self.assertEqual((drives["later_share"], drives.pop("meters_before"), line["command_before"]), (0, [10, 15], 0))
+        line["command_before"], drives["later_share"] = 5, 0.5
+        self.assertEqual(edge["env_config"], LEFT["env_config"])
+        self.assertEqual((edge["model"], edge["start_from"]), (LEFT["model"], LEFT["start_from"]))
+        self.assertEqual(edge["training"], {**LEFT["training"], "train_batch_size_per_learner": 1600})
+        self.assertEqual(edge["env_runners"], {**LEFT["env_runners"], "rollout_fragment_length": 1600})
+        area = make_area("left", before=20, command_before=0)
+        start, end = area.junction
+        for place, name in ((start - 1, 0), (start + 0.1, 1), (end - 0.5, 1), (end + 0.5, 0)):
+            self.assertEqual(int(move(area, place).get_command_vector().argmax()), name, place)
 
     def test_settings(self):
         """v42: only turns, and no other start or signal"""
