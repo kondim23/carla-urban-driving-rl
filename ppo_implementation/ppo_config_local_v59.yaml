@@ -1,0 +1,44 @@
+# Local settings for the fourth stage, all together: the one network learns with all its layers, also the picture layers. A
+# quarter of the driving time follows the lane, a quarter changes the lane on a signal and half is at junctions: left, right
+# and straight on, half of them from inside the turn or the last 5 m before it. The picture layers learn with smaller steps.
+# Their channels that no picture uses start again, without a change of the driving. The line exercise: from the 512 results
+# of the picture layers, a small part guesses where the line of the turn is. Its error helps these layers to see the line, and
+# its guess never drives. The layer for right turns starts with a constant push into the turn, as in ppo_config_local_v58.yaml.
+# Start it from a network of ppo_config_local_v42.yaml with --start-from
+base: "ppo_config_local_v42.yaml"
+
+env_runners:
+  rollout_fragment_length: 3200
+
+training:
+  train_batch_size_per_learner: 3200
+  minibatch_size: 128
+
+env_config:
+  experiment:
+    hero:
+      random_start:
+        drive_mix:  # shares of the driving time
+          follow: 0.25
+          change: 0.25
+          junction: 0.5
+        edge_starts: 0.5  # of the drives that follow the lane
+        turn_drives:
+          sides: ["left", "right", "straight"]
+          later_share: 0.5
+    others:
+      line_target: True  # for the exercise, not an input
+      turn_line:
+        command_before: 0  # m before the junction
+
+model:
+  train_only_turns: False
+  right_push: [0.25, 0.13]  # to the nearest and to the farthest lane, of a steering between -1 and 1
+  whole_network:
+    image_lr: 0.0001  # the other layers: 0.0003
+    renew_below: 0.001  # share of the pictures in which a channel is active
+    exercise_size: 128
+    exercise_weight: 0.5  # of the mean squared error, with 1 m, 10 degrees and 20 degrees of bend as 1
+
+start_from:
+  extra_log_std: 0.0

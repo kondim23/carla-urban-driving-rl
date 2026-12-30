@@ -24,6 +24,7 @@ from ppo_implementation.ppo_route import COMMANDS
 from ppo_implementation.ppo_trainer import CustomPPOLearner, SignalAdvantages, get_signal_rows
 from ppo_implementation.ppo_turn_area import TurnArea
 from ppo_implementation.ppo_turn_drives import TurnDrives
+from rllib_integration.carla_core import CarlaCore
 from tests.driving import load
 from tests.test_navigator import make_lane
 from tests.test_stages import TestNewInputs, TestSignalLayers
@@ -43,6 +44,7 @@ FROM_END = load("ppo_config_local_v55.yaml")
 PUSH = load("ppo_config_local_v56.yaml")
 NO_EYES = load("ppo_config_local_v57.yaml")
 RIGHT_PUSH = load("ppo_config_local_v58.yaml")
+WHOLE = load("ppo_config_local_v59.yaml")
 TURNS = copy.deepcopy(LEFT)
 TURNS["model"]["train_only_turns"] = True
 
@@ -871,6 +873,140 @@ class TestTurnEyes(unittest.TestCase):
         shares = eyes.get_shares(layers).reshape(24, 5, 5)
         self.assertAlmostEqual(float(shares[3, 0, 1]), 1, places=5)
         self.assertAlmostEqual(float(shares.sum()), 1, places=5)
+
+
+class TestWholeNetwork(unittest.TestCase):
+    """v59: the one network learns with all its layers, and its silent channels start again"""
+    CASES = TestJunctionNetwork.FOLLOW + TestJunctionNetwork.INSIDE
+
+    def make(self, silence=True):
+        """Some channels of the trained network are silent, as after a long training"""
+        old, new = TestNewInputs.make(RIGHT_PUSH, 1), TestNewInputs.make(WHOLE, 2)
+        with torch.no_grad():
+            for network in (old.policy_net, old.value_net):
+                layers = [layer for layer in network.features if isinstance(layer, torch.nn.Conv2d)]
+                for layer, count in ((layers[0], 13), (layers[-1], 300)) if silence else ():
+                    layer.bias[:count] = -1e4
+        new.load_with_new_inputs(old)
+        obs = TestJunctionNetwork.get_obs(self.CASES)
+        new.pictures = obs["image"].flatten(0, 1)
+        rows = torch.arange(len(new.pictures)).view(obs["image"].shape[:2])
+        return old, new, {**obs, "image": rows}
+
+    def test_same_driving(self):
+        """The network starts exactly as the old one, also after its silent channels have started again"""
+        old, new, obs = self.make()
+        pictures = {**obs, "image": new.pictures[obs["image"]]}
+        with torch.no_grad():
+            expected = old._forward({"obs": pictures})["action_dist_inputs"]
+            values = old.run(old.value_net, pictures)
+            self.assertTrue(torch.equal(new._forward({"obs": pictures})["action_dist_inputs"], expected))
+            self.assertFalse(new.is_renewed)
+            train = new._forward_train({"obs": obs})
+            self.assertTrue(new.is_renewed)
+            self.assertTrue(torch.allclose(train["action_dist_inputs"], expected, atol=1e-4))
+            self.assertTrue(torch.allclose(new._forward({"obs": pictures})["action_dist_inputs"], expected, atol=1e-4))
+            self.assertTrue(torch.allclose(new.run(new.value_net, pictures), values, atol=1e-4))
+        for network in (new.policy_net, new.value_net):
+            active = new.get_activity(network)
+            self.assertGreater(int((active[0] > 0).sum()), 8)
+            self.assertGreater(int((active[-1] > 0).sum()), 250)
+
+    def test_push(self):
+        """From a network that has only learned left turns, the layer for right turns gets its push, and no other one"""
+        old, new = TestNewInputs.make(NO_EYES, 1), TestNewInputs.make(WHOLE, 2)
+        new.load_with_new_inputs(old)
+        obs = TestJunctionNetwork.get_obs(self.CASES)
+        with torch.no_grad():
+            pushed = new._forward({"obs": obs})["action_dist_inputs"] - old._forward({"obs": obs})["action_dist_inputs"]
+        right = [case[0][COMMANDS.index("right")] for case in self.CASES].index(1)
+        nearest, farthest = WHOLE["model"]["right_push"]
+        expected = torch.zeros_like(pushed)
+        expected[right, 1] = farthest if obs["next_turn"][right, NEXT_TURNS.index("left")] else nearest
+        self.assertTrue(torch.allclose(pushed, expected, atol=1e-5))
+
+    def test_renews_once(self):
+        """A training that goes on does not start them again"""
+        _, new, obs = self.make()
+        with torch.no_grad():
+            new._forward_train({"obs": obs})
+        again = TestNewInputs.make(WHOLE, 5)
+        again.load_with_new_inputs(new)
+        self.assertTrue(again.is_renewed)
+        again.pictures = new.pictures
+        with torch.no_grad():
+            again._forward_train({"obs": obs})
+        for name, value in new.state_dict().items():
+            self.assertTrue(torch.equal(value, again.state_dict()[name]), name)
+
+    def test_all_layers_learn(self):
+        """The picture layers, all five last layers and the new channels"""
+        _, new, obs = self.make()
+        optimiser = torch.optim.Adam(new.parameters(), lr=1e-3)
+        with torch.no_grad():
+            new._forward_train({"obs": obs})
+        before = {name: value.clone() for name, value in new.state_dict().items()}
+        for _ in range(3):
+            optimiser.zero_grad()
+            out = new._forward_train({"obs": obs})
+            (out["action_dist_inputs"].square().sum() + out["line_error"].square().sum()).backward()
+            optimiser.step()
+        for name, _ in new.policy_net.named_parameters():
+            self.assertFalse(torch.equal(before["policy_net." + name], new.state_dict()["policy_net." + name]), name)
+        first = new.policy_net.features[1].weight
+        moved = (first - before["policy_net.features.1.weight"]).abs().amax((1, 2, 3))
+        self.assertGreater(int((moved[:13] > 0).sum()), 8)
+
+    def test_exercise(self):
+        """Only for the decisions inside a junction. It teaches the picture layers, and the driving never reads its guess"""
+        _, new, obs = self.make(silence=False)
+        out = new._forward_train({"obs": obs})
+        self.assertEqual(out["line_rows"].tolist(), [False] * 3 + [True] * 3)
+        out["line_error"].square().sum().backward()
+        self.assertGreater(float(new.policy_net.features[1].weight.grad.abs().max()), 0)
+        self.assertTrue(all(weights.grad is None for weights in new.policy_net.outputs.parameters()))
+        with torch.no_grad():
+            for weights in new.line_exercise.parameters():
+                weights += 1
+            self.assertTrue(torch.equal(new._forward_train({"obs": obs})["action_dist_inputs"], out["action_dist_inputs"]))
+            outside = new._forward_train({"obs": {name: value[:3] for name, value in obs.items()}})
+        self.assertNotIn("line_error", outside)
+
+    def test_learning_rates(self):
+        """Each weight belongs to one optimiser: the picture layers that drive to the slow one"""
+        model, groups = TestNewInputs.make(WHOLE, 3), {}
+        model.unwrapped = lambda: model
+        learner = SimpleNamespace(
+            module={"car": model}, get_parameters=lambda module: list(module.parameters()),
+            register_optimizer=lambda **given: groups.update({given["optimizer_name"]: given}))
+        CustomPPOLearner.configure_optimizers_for_module(learner, "car", SimpleNamespace(lr=0.0003))
+        self.assertEqual({name: group["lr_or_lr_schedule"] for name, group in groups.items()},
+                         {"images": 0.0001, "others": 0.0003})
+        images = {id(weights) for weights in model.policy_net.features.parameters()}
+        self.assertEqual({id(weights) for weights in groups["images"]["params"]}, images)
+        self.assertEqual(sorted(id(weights) for group in groups.values() for weights in group["params"]),
+                         sorted(id(weights) for weights in model.parameters()))
+
+    def test_drive_mix(self):
+        """The shares are the ones of the driving time, also if the kinds have drives of a different length"""
+        shares = WHOLE["env_config"]["experiment"]["hero"]["random_start"]["drive_mix"]
+        core = SimpleNamespace(kind=None, kind_ticks={})
+        for _ in range(600):
+            kind = CarlaCore.choose_kind(core, shares)
+            core.kind_ticks[kind] += {"follow": 400, "change": 300, "junction": 180}[kind]
+        total = sum(core.kind_ticks.values())
+        for kind, share in shares.items():
+            self.assertAlmostEqual(core.kind_ticks[kind] / total, share, delta=0.02)
+        for wrong in ({"follow": 1.0, "park": 1.0}, {"follow": 0.0, "junction": 1.0}):
+            with self.assertRaises(ValueError):
+                CarlaCore.choose_kind(core, wrong)
+
+    def test_wrong_settings(self):
+        for change in ({"train_only_turns": "left"}, {"signal_layers": False}, {"class_layers": False}):
+            settings = copy.deepcopy(WHOLE)
+            settings["model"].update(change)
+            with self.assertRaises(ValueError):
+                TestNewInputs.make(settings, 1)
 
 
 class TestTurnLayers(unittest.TestCase):

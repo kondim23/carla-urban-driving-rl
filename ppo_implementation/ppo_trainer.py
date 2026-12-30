@@ -79,6 +79,19 @@ class CustomPPOLearner(PPOTorchLearner):
             return "junctions"
         return "turns" if module.train_only_turns is True else module.train_only_turns or module.train_only_signals
 
+    def configure_optimizers_for_module(self, module_id, config=None):
+        """With 'image_lr' in 'whole_network', the picture layers that drive learn with a learning rate of their own"""
+        module = self.module[module_id].unwrapped()
+        image_lr = (module.whole_network or {}).get("image_lr")
+        if image_lr is None:
+            return super().configure_optimizers_for_module(module_id, config)
+        images = {id(weights) for weights in module.policy_net.features.parameters()}
+        parameters = self.get_parameters(self.module[module_id])
+        for name, lr, chosen in (("images", image_lr, True), ("others", config.lr, False)):
+            group = [weights for weights in parameters if (id(weights) in images) == chosen]
+            self.register_optimizer(module_id=module_id, optimizer_name=name, optimizer=torch.optim.Adam(group),
+                                    params=group, lr_or_lr_schedule=lr)
+
     def get_policy_config(self, module_id, config):
         """The same settings without the value loss of RLlib. Copying them is slow, so it is done once"""
         source, policy_config = self.policy_configs.get(module_id, (None, None))
@@ -158,7 +171,7 @@ class CustomPPOLearner(PPOTorchLearner):
                 for number, name in enumerate(("m", "degrees", "bend_degrees")):
                     self.metrics.log_value((module_id, "line_error_" + name),
                                            errors[:, number].abs().mean().detach() * LINE_SCALE[number], window=100)
-                loss = loss + module.junction_layers["exercise_weight"] * exercise
+                loss = loss + (module.whole_network or module.junction_layers)["exercise_weight"] * exercise
         if module.smooth_steering:
             steps = module.get_steering_steps(batch, fwd_out[Columns.ACTION_DIST_INPUTS])
             cost = module.smooth_steering["cost"] * get_ramp(self.decisions, module.smooth_steering["ramp_decisions"])

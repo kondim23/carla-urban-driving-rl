@@ -97,6 +97,8 @@ class CarlaCore:
         self.rounds = 0  # of the training until now, see ppo_local_run.py
         self.turn = None  # of this drive, planned by ppo_navigator.py. Only for 'turn_line'
         self.edge_side = "left"  # of the last start near the line
+        self.kind = None  # of this drive, only with 'drive_mix'
+        self.kind_ticks = {}  # driven with each kind
         self.dynamic_weather = False
         self.elapsed_time = 0.0
         self.speed_factor = 1.0
@@ -337,6 +339,19 @@ class CarlaCore:
             print("Time after starts with a lane to the left: {:.0f}%".format(100 * self.lane_ticks[False] / total))
         return min(random.sample([True, False], 2), key=self.lane_ticks.get)
 
+    def choose_kind(self, shares):
+        """
+        The kind of the next drive, with 'drive_mix': "follow", "change" (a lane change on a signal) or "junction". 'shares'
+        are the ones of the driving time, because a drive at a junction is shorter: the one that is missing most is next
+        """
+        unknown = set(shares) - {"follow", "change", "junction"}
+        if unknown or min(shares.values()) <= 0:
+            raise ValueError("'drive_mix' needs shares above 0 for follow, change and junction: {}".format(shares))
+        for kind in shares:
+            self.kind_ticks.setdefault(kind, 0)
+        self.kind = min(random.sample(sorted(shares), len(shares)), key=lambda kind: self.kind_ticks[kind] / shares[kind])
+        return self.kind
+
     def spawn_hero(self, start, settings):
         """
         Spawns the car at the start point. With 'random_start', a part of the starts is next to the lane
@@ -460,6 +475,12 @@ class CarlaCore:
         self.turn = None
         random.shuffle(spawn_points)
         random_start = hero_config.get("random_start") or {}
+        if random_start.get("drive_mix"):
+            kind = self.choose_kind(random_start["drive_mix"])
+            if kind != "junction":
+                random_start = {**random_start, "turn_drives": None, "signal_share": float(kind == "change")}
+            if kind == "change":  # these starts have no signal
+                random_start = {**random_start, "edge_starts": 0.0, "bend_starts": 0.0}
         before_bend = False
         if random.random() < random_start.get("right_lane_starts", 0.0):
             spawn_points.sort(key=self.has_no_left_lane)  # False comes first. The rest stays shuffled
@@ -622,6 +643,8 @@ class CarlaCore:
         # Tick once the simulation
         frame = self.world.tick()
         self.town_ticks += 1
+        if self.kind is not None:
+            self.kind_ticks[self.kind] += 1
         if self.no_left_lane is not None:
             self.lane_ticks[self.no_left_lane] += 1
 

@@ -354,6 +354,25 @@ class PPOModel(TorchRLModule, InferenceOnlyAPI, ValueFunctionAPI):
                 weights.requires_grad_(name.startswith(tuple(
                     "outputs.{}.".format(ALL_LAYERS.index(layer)) for layer in learning)))
 
+        # Optional: all layers of the one network learn. 'image_lr': a learning rate of their own for the picture layers that
+        # drive. 'renew_below': in the first update, the channels of the picture layers that are active in less than this
+        # share of the pictures start again, see renew_silent(). 'exercise_size' and 'exercise_weight': the line exercise, as
+        # in JunctionNetwork, from the picture layers of this network. Nothing that drives reads its guess
+        self.whole_network = self.model_config.get("whole_network")
+        self.line_exercise = None
+        if self.whole_network:
+            if self.locks_images or self.model_config.get("junction_layers") or not self.class_layers or not (
+                    self.model_config.get("signal_layers", False)) or "next_turn" not in self.extra_inputs:
+                raise ValueError("'whole_network' needs 'class_layers', 'signal_layers' and 'next_turn_input: True', without "
+                                 "'train_only_...' and 'junction_layers'")
+            self.register_buffer("is_renewed", torch.tensor(not self.whole_network.get("renew_below")))
+            if self.whole_network.get("exercise_size"):
+                if "line_target" not in self.observation_space.spaces:
+                    raise ValueError("The line exercise needs 'line_target: True'")
+                self.line_exercise = nn.Sequential(
+                    nn.Linear(conv_filters[-1][0] + len(COMMANDS) + len(NEXT_TURNS), self.whole_network["exercise_size"]),
+                    nn.ReLU(), nn.Linear(self.whole_network["exercise_size"], len(LINE_SCALE)))
+
         # Optional: 'hidden_size', 'exercise_size', 'exercise_weight' and 'renew_unused': in the first update, the results of
         # the copied picture layers that no picture uses get new weights. A network of its own drives inside the junctions and
         # learns. The present one drives everywhere else and is locked. See JunctionNetwork
@@ -401,9 +420,10 @@ class PPOModel(TorchRLModule, InferenceOnlyAPI, ValueFunctionAPI):
         # Optional: added to the steering of the layer for right turns at the start, for the nearest and for the farthest
         # lane. With 'mirror_right' in the parts of 'turn_eyes', else in the last layer, see add_right_push()
         self.right_push = self.model_config.get("right_push")
-        if self.right_push is not None and not (len(self.right_push) == 2 and self.train_only_turns == "right" and (
+        learns_right = self.whole_network or self.train_only_turns == "right"
+        if self.right_push is not None and not (len(self.right_push) == 2 and learns_right and (
                 len(self.turn_eyes["right"].parts) == 2 if self.mirror_right else "next_turn" in self.extra_inputs)):
-            raise ValueError("'right_push' needs two numbers, 'train_only_turns: \"right\"' and the next turn as an input. "
+            raise ValueError("'right_push' needs two numbers, 'train_only_turns: \"right\"' or 'whole_network', and the next turn. "
                              "With 'mirror_right' it needs 'by_lane' in 'turn_eyes'")
         if self.mirror_right and (self.turn_eyes is None or set(self.turn_eyes) != {"left", "right"}
                                   or self.train_only_turns != "right" or "line" in self.extra_inputs):
@@ -440,6 +460,9 @@ class PPOModel(TorchRLModule, InferenceOnlyAPI, ValueFunctionAPI):
         is_new = self.junction_net is not None and getattr(network, "junction_net", None) is None
         if is_new:
             weights.update({name: own for name, own in self.state_dict().items() if name.startswith("junction_net.")})
+        if self.whole_network:
+            weights.update({name: own for name, own in self.state_dict().items()
+                            if name.startswith(("line_exercise.", "is_renewed")) and name not in weights})
         if self.turn_eyes is not None:
             weights.update({name: own for name, own in self.state_dict().items()
                             if name.startswith("turn_eyes.") and name not in weights})
@@ -562,6 +585,48 @@ class PPOModel(TorchRLModule, InferenceOnlyAPI, ValueFunctionAPI):
                 used = used + (self.junction_net.features(self.prepare(rows)).flatten(1) > 0).sum(0)
         return used > 0
 
+    def get_activity(self, network):
+        """For each convolution: the share of the pictures of this update in which each channel is above 0 anywhere"""
+        counts = []
+        with torch.no_grad():
+            for rows in torch.arange(len(self.pictures), device=self.pictures.device).split(VALUE_CHUNK_SIZE):
+                stack = (rows[:, None] + torch.arange(1 - self.num_frames, 1, device=rows.device)).clamp(min=0)
+                result, number = self.prepare(stack), 0
+                for layer in network.features:
+                    result = layer(result)
+                    if isinstance(layer, nn.ReLU):
+                        active = (result.flatten(2).amax(2) > 0).sum(0)
+                        if number == len(counts):
+                            counts.append(active)
+                        else:
+                            counts[number] += active
+                        number += 1
+        return [count / len(self.pictures) for count in counts]
+
+    def renew_silent(self):
+        """
+        Once, in the first update. A channel that is never above 0 gets no gradients, so it can never learn again. These get
+        new random weights, and nothing reads them at first: the car drives the same, and the next layers learn to use them
+        """
+        if self.is_renewed or self.pictures is None:
+            return
+        renewed = []
+        with torch.no_grad():
+            for network in (self.policy_net, self.value_net):
+                layers = [layer for layer in network.features if isinstance(layer, nn.Conv2d)]
+                silent = [share < self.whole_network["renew_below"] for share in self.get_activity(network)]
+                for number, (layer, channels) in enumerate(zip(layers, silent)):
+                    new = nn.init.xavier_uniform_(torch.empty_like(layer.weight))
+                    layer.weight[channels], layer.bias[channels] = new[channels], 0.0
+                    readers = [layers[number + 1]] if number + 1 < len(layers) else [
+                        part for output in network.outputs for part in (output, getattr(output, "hidden", None))
+                        if part is not None]
+                    for reader in readers:
+                        reader.weight[:, :len(channels)][:, channels] = 0.0
+                renewed.append([int(channels.sum()) for channels in silent])
+            self.is_renewed.fill_(True)
+        print("Channels that start again in each picture layer: {} (driving), {} (value)".format(*renewed), flush=True)
+
     def in_junction(self, obs):
         """Which decisions the network for the junctions takes: the ones with a direction and without a signal"""
         return (obs["command"][:, COMMANDS.index("follow")] == 0) & (obs["lane_change"].sum(1) == 0)
@@ -660,6 +725,8 @@ class PPOModel(TorchRLModule, InferenceOnlyAPI, ValueFunctionAPI):
         images = self.prepare(obs["image"] if self.extra_inputs else obs)
         if self.junction_net is not None:
             return self.train_junctions(batch, images)
+        if self.whole_network:
+            self.renew_silent()
         first = [self.get_layers(network)[1] for network in (self.policy_net, self.value_net)]
         policy, value = nn.functional.conv2d(
             images,
@@ -669,6 +736,16 @@ class PPOModel(TorchRLModule, InferenceOnlyAPI, ValueFunctionAPI):
         ).split(first[0].out_channels, dim=1)
         if self.locks_images:
             policy = policy.detach()  # no gradients for the locked layers
+        if self.line_exercise is not None:
+            features = self.policy_net.features[2:](policy)
+            extra = torch.cat([obs[name].float() for name in self.extra_inputs], dim=1)
+            result = {Columns.ACTION_DIST_INPUTS: self.policy_net.combine(features, extra), Columns.EMBEDDINGS: value}
+            rows = self.in_junction(obs)
+            if rows.any():
+                guess = self.line_exercise(torch.cat(
+                    [features.flatten(1)[rows], obs["command"][rows], obs["next_turn"][rows]], dim=1))
+                result.update(line_error=guess - obs["line_target"][rows], line_rows=rows)
+            return result
         if self.turn_eyes is not None:
             self.measure_eyes()
         outputs = self.add_eyes(self.run_after_first(self.policy_net, obs, policy), obs)
