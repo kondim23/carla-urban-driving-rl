@@ -18,8 +18,9 @@ import torch
 from ppo_implementation.ppo_experiment import PPOExperiment
 from ppo_implementation.ppo_green_area import GreenArea
 from ppo_implementation.ppo_model import ALL_LAYERS, JUNCTION_LAYERS
-from ppo_implementation.ppo_navigator import plan_turn
+from ppo_implementation.ppo_navigator import NEXT_TURNS, plan_turn
 from ppo_implementation.ppo_reward import RewardV2
+from ppo_implementation.ppo_route import COMMANDS
 from ppo_implementation.ppo_trainer import CustomPPOLearner, SignalAdvantages, get_signal_rows
 from ppo_implementation.ppo_turn_area import TurnArea
 from ppo_implementation.ppo_turn_drives import TurnDrives
@@ -31,6 +32,11 @@ DRIVE_ON = load("ppo_config_local_v38.yaml")
 LEFT, RIGHT = (load("ppo_config_local_v{}.yaml".format(number)) for number in (42, 46))
 LATER, LINE = (load("ppo_config_local_v{}.yaml".format(number)) for number in (43, 45))
 EDGE, JUNCTIONS = (load("ppo_config_local_v{}.yaml".format(number)) for number in (44, 47))
+EYES = load("ppo_config_local_v48.yaml")
+NEAREST = load("ppo_config_local_v49.yaml")
+BY_LANE = load("ppo_config_local_v50.yaml")
+CALMER = load("ppo_config_local_v51.yaml")
+EYES_RIGHT = load("ppo_config_local_v52.yaml")
 TURNS = copy.deepcopy(LEFT)
 TURNS["model"]["train_only_turns"] = True
 
@@ -202,6 +208,21 @@ class TestTurnDrives(unittest.TestCase):
             _, chosen = self.make(own_ways=True, blocked_ways=[[1, -1]])  # the lane of these turns
         self.assertEqual({turn.wanted for turn, _ in chosen}, {1})
         self.assertFalse(any(turn.next_turn == {"left": "right", "right": "left"}[turn.side] for turn, _ in chosen))
+
+    def test_only_lane(self):
+        """All drives lead to this lane, and the next turn always fits to it"""
+        new = copy.deepcopy(NEAREST)
+        self.assertEqual(new["env_config"]["experiment"]["hero"]["random_start"]["turn_drives"].pop("only_lane"), "nearest")
+        self.assertEqual(new, EYES)
+        with mock.patch("ppo_implementation.ppo_turn_drives.get_next_turns", lambda turn: ["left", "right", "straight"]):
+            for name, wanted in (("nearest", {1}), ("farthest", {2})):
+                _, chosen = self.make(own_ways=True, only_lane=name)
+                self.assertEqual({turn.wanted for turn, _ in chosen}, wanted)
+                self.assertTrue(all((turn.next_turn == {"left": "right", "right": "left"}[turn.side]) == (name == "farthest")
+                                    for turn, _ in chosen))
+        for wrong in ({"only_lane": "nearest"}, {"only_lane": "left", "own_ways": True}):
+            with self.assertRaises(ValueError):
+                self.make(**wrong)
 
     def test_all_before(self):
         """v44: no drive starts in the turn, and the way to the junction is 10 to 15 m long"""
@@ -558,6 +579,149 @@ class TestJunctionNetwork(unittest.TestCase):
         wrong["env_config"]["experiment"]["others"]["line_target"] = False
         with self.assertRaises(ValueError):
             TestNewInputs.make(wrong, 0)
+
+
+class TestTurnEyes(unittest.TestCase):
+    """The layer for left turns also sees the picture itself"""
+
+    @staticmethod
+    def make():
+        old, new = TestNewInputs.make(DRIVE_ON, 0), TestNewInputs.make(EYES, 1)
+        new.load_with_new_inputs(old)
+        return new
+
+    @staticmethod
+    def make_table(model, count=8):
+        """Pictures of one update and the decisions with them: half of them turn left"""
+        generator = np.random.default_rng(3)
+        model.pictures = torch.from_numpy(generator.integers(0, 4096, (count, 3, 150, 150), dtype=np.int16))
+        rows = (torch.arange(count)[:, None] + torch.arange(-3, 1)).clamp(min=0)
+        command = torch.zeros(count, 4)
+        command[::2, COMMANDS.index("left")] = 1
+        command[1::2, COMMANDS.index("follow")] = 1
+        return {"image": rows, "command": command, "light": torch.zeros(count, 5), "speed": torch.rand(count, 1),
+                "lane_change": torch.zeros(count, 2), "next_turn": torch.eye(4)[torch.arange(count) % 4]}
+
+    def test_settings(self):
+        new = copy.deepcopy(EYES)
+        self.assertEqual(new["model"].pop("turn_eyes"), {"blocks": 5, "hidden_size": 128})
+        self.assertEqual(new, EDGE)
+        for name, value in (("train_only_turns", False), ("class_layers", False)):
+            wrong = copy.deepcopy(EYES)
+            wrong["model"][name] = value
+            with self.assertRaises(ValueError):
+                TestNewInputs.make(wrong, 0)
+
+    def test_same_at_first(self):
+        """Before and after the shares are measured, the car drives as without the eyes"""
+        old, model, plain = TestNewInputs.make(DRIVE_ON, 0), self.make(), TestNewInputs.make(EDGE, 1)
+        plain.load_with_new_inputs(old)
+        obs = self.make_table(model)
+        plain.pictures = model.pictures
+        with torch.no_grad():
+            expected = plain._forward_train({"obs": obs})["action_dist_inputs"]
+            self.assertFalse(model.turn_eyes["left"].is_measured)
+            self.assertTrue(torch.equal(model.run_policy(obs), plain.run_policy(obs)))
+            self.assertTrue(torch.equal(model._forward_train({"obs": obs})["action_dist_inputs"], expected))
+        self.assertTrue(model.turn_eyes["left"].is_measured)
+
+    def test_only_in_turns(self):
+        """Only the eyes and the layer for this side learn. Driving and training give the same, and only in the turn"""
+        model = self.make()
+        learning = {name.split(".")[0] + "." + name.split(".")[1] for name, weights in model.named_parameters()
+                    if weights.requires_grad and not name.startswith("value_net")}
+        self.assertEqual(learning, {"policy_net.outputs", "turn_eyes.left"})
+        obs = self.make_table(model)
+        with torch.no_grad():
+            before = model._forward_train({"obs": obs})["action_dist_inputs"]
+        usual = model.turn_eyes["left"].usual.clone()
+        model.turn_eyes["left"].parts[0][2].weight.data.normal_()
+        outputs = model._forward_train({"obs": obs})["action_dist_inputs"]
+        self.assertTrue(torch.equal(outputs[1::2], before[1::2]))
+        self.assertTrue(((outputs[::2] - before[::2]).abs().sum(1) > 0.01).all())
+        with torch.no_grad():
+            driving = {**obs, "image": model.pictures[obs["image"]]}
+            self.assertTrue(torch.allclose(model.run_policy(driving), outputs, atol=1e-4))
+            signal = {**driving, "lane_change": torch.eye(2)[torch.zeros(8, dtype=int)]}  # it is more important
+            self.assertTrue(torch.equal(model.run_policy(signal), model.run(model.policy_net, signal)))
+        outputs.sum().backward()
+        self.assertGreater(model.turn_eyes["left"].parts[0][0].weight.grad.abs().sum(), 0)
+        self.assertIsNone(model.policy_net.outputs[0].weight.grad)
+        model.pictures = model.pictures.flip(0)
+        model.measure_eyes()  # only once
+        self.assertTrue(torch.equal(model.turn_eyes["left"].usual, usual))
+        again = TestNewInputs.make(EYES, 5)  # a training that goes on keeps the eyes
+        again.load_with_new_inputs(model)
+        for name, value in model.state_dict().items():
+            self.assertTrue(torch.equal(value, again.state_dict()[name]), name)
+
+    def test_by_lane(self):
+        """The next turn to the other side leads to the farthest lane, and chooses the second part"""
+        self.assertEqual(CALMER, {**BY_LANE, "training": {**BY_LANE["training"], "minibatch_size": 128}})
+        new = copy.deepcopy(BY_LANE)
+        self.assertTrue(new["model"]["turn_eyes"].pop("by_lane"))
+        self.assertEqual(new["start_from"], {**EYES["start_from"], "extra_log_std": 0.0})
+        new["start_from"] = EYES["start_from"]
+        self.assertEqual(new, EYES)
+        model = TestNewInputs.make(BY_LANE, 1)
+        model.load_with_new_inputs(TestNewInputs.make(LEFT, 0))
+        obs = self.make_table(model)
+        obs["command"][:] = torch.eye(4)[COMMANDS.index("left")]
+        with torch.no_grad():
+            before = model._forward_train({"obs": obs})["action_dist_inputs"]
+            for number, part in enumerate(model.turn_eyes["left"].parts):
+                part[2].bias += number + 1.0
+            change = model._forward_train({"obs": obs})["action_dist_inputs"] - before
+        is_far = obs["next_turn"][:, NEXT_TURNS.index("right")] == 1
+        self.assertEqual(is_far.sum(), 2)
+        self.assertTrue(torch.allclose(change, torch.where(is_far, 2.0, 1.0)[:, None].expand(-1, 4), atol=1e-4))
+
+    def test_right_after_left(self):
+        """Right turns learn after the left ones: the trained eyes for left stay, and the ones for right add 0 at first"""
+        settings = copy.deepcopy(EYES_RIGHT)
+        self.assertEqual(settings["model"].pop("train_only_turns"), "right")
+        self.assertEqual(settings["model"]["turn_eyes"].pop("sides"), ["left", "right"])
+        drives = settings["env_config"]["experiment"]["hero"]["random_start"]["turn_drives"]
+        self.assertEqual(drives.pop("sides"), ["right"])
+        drives["sides"] = ["left"]
+        settings["model"]["train_only_turns"] = "left"
+        settings["start_from"] = CALMER["start_from"]
+        self.assertEqual(settings, CALMER)
+        left, right = TestNewInputs.make(CALMER, 1), TestNewInputs.make(EYES_RIGHT, 2)
+        left.load_with_new_inputs(TestNewInputs.make(LEFT, 0))
+        obs = self.make_table(left)
+        with torch.no_grad():
+            left._forward_train({"obs": obs})
+            left.turn_eyes["left"].parts[0][2].weight.normal_()
+        right.load_with_new_inputs(left)
+        right.pictures = left.pictures
+        for name, value in left.state_dict().items():
+            self.assertTrue(torch.equal(value, right.state_dict()[name]), name)
+        turning = {**obs, "command": torch.eye(4)[torch.full((8,), COMMANDS.index("right"))]}
+        with torch.no_grad():
+            for inputs in (obs, turning):
+                self.assertTrue(torch.equal(right.run_policy(inputs), left.run_policy(inputs)))
+            usual = right.turn_eyes["left"].usual.clone()
+        outputs = right._forward_train({"obs": turning})["action_dist_inputs"]
+        self.assertTrue(right.turn_eyes["right"].is_measured)
+        self.assertTrue(torch.equal(right.turn_eyes["left"].usual, usual))
+        outputs.sum().backward()
+        learning = {".".join(name.split(".")[:3 if name.startswith("policy") else 2]) for name, weights
+                    in right.named_parameters() if weights.grad is not None and not name.startswith("value_net")}
+        self.assertEqual(learning, {"policy_net.outputs.2", "turn_eyes.right"})
+        wrong = copy.deepcopy(EYES_RIGHT)
+        wrong["model"]["turn_eyes"]["sides"] = ["left"]
+        with self.assertRaises(ValueError):
+            TestNewInputs.make(wrong, 0)
+
+    def test_shares(self):
+        """Each number is the share of one class in one part of the newest picture"""
+        eyes = self.make().turn_eyes["left"]
+        layers = torch.zeros(1, 24, 150, 150)
+        layers[0, 3, :30, 30:60] = 1  # the second part of the first row
+        shares = eyes.get_shares(layers).reshape(24, 5, 5)
+        self.assertAlmostEqual(float(shares[3, 0, 1]), 1, places=5)
+        self.assertAlmostEqual(float(shares.sum()), 1, places=5)
 
 
 class TestTurnLayers(unittest.TestCase):

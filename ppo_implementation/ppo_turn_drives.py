@@ -26,7 +26,8 @@ SPEED = 10.0, 18.0  # km/h
 
 class TurnDrives:
     def __init__(self, map_, test_junctions=(), later_share=0.5, command_before=5, own_ways=False,
-                 blocked_ways=(), sides=("left", "right"), backward_rounds=None, meters_before=(BEFORE, BEFORE)):
+                 blocked_ways=(), sides=("left", "right"), backward_rounds=None, meters_before=(BEFORE, BEFORE),
+                 only_lane=None):
         """
         'test_junctions': their turns are not for the training. 'later_share': of the drives that start between
         'command_before' meters before the junction and LAST_PLACE. 'blocked_ways': [road, lane] before the junction, where
@@ -35,11 +36,15 @@ class TurnDrives:
         between FIRST_PLACE and LAST_PLACE of the way through the junction. From there on the earliest start moves back
         evenly, until it is 15 m before the junction in the second round. After it, 'later_share' counts
         'meters_before': the shortest and the longest way to the junction, for the drives that start before it. At most BEFORE
+        'only_lane': "nearest" or "farthest", with 'own_ways': all drives lead to this lane where the turn has both
         """
         self.later_share = later_share
         self.meters_before = meters_before
         if not 0 < meters_before[0] <= meters_before[1] <= BEFORE:
             raise ValueError("Wrong 'meters_before': {}".format(meters_before))
+        if only_lane not in (None, "nearest", "farthest") or only_lane and not own_ways:
+            raise ValueError("Wrong 'only_lane': {}".format(only_lane))
+        self.only_lane = only_lane
         self.command_before = command_before
         names = ["left", "right"] + ["straight"] * ("straight" in sides)
         self.turns = {side: [] for side in names}
@@ -99,6 +104,8 @@ class TurnDrives:
             return None
         turns = self.turns[self.last_side]
         self.to_farther[self.last_side] = not self.to_farther[self.last_side]
+        if self.only_lane:
+            self.to_farther[self.last_side] = self.only_lane == "farthest"
         if self.map is not None and self.to_farther[self.last_side]:
             turns = [self.farther[self.get_key(turn)] for turn in turns if self.get_key(turn) in self.farther] or turns
         turn = random.choice(turns)

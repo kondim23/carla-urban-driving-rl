@@ -1,0 +1,12 @@
+# Local settings for the fourth stage: left turns, where the part that sees the picture is there twice, once for the nearest and
+# once for the farthest lane after the turn. The next turn chooses, as for the navigator. The rest is the same as in
+# ppo_config_local_v48.yaml. It goes on with a trained layer for left turns, so the actions keep their randomness: start it
+# from a network of ppo_config_local_v42.yaml with --start-from
+base: "ppo_config_local_v48.yaml"
+
+model:
+  turn_eyes:
+    by_lane: True
+
+start_from:
+  extra_log_std: 0.0

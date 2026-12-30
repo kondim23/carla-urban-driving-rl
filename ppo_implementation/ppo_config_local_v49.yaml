@@ -1,0 +1,10 @@
+# Local settings for the fourth stage: left turns only to the nearest lane of the new road, so every turn has one line. The rest
+# is the same as in ppo_config_local_v48.yaml. Start it from a network of ppo_config_local_v38.yaml with --start-from
+base: "ppo_config_local_v48.yaml"
+
+env_config:
+  experiment:
+    hero:
+      random_start:
+        turn_drives:
+          only_lane: "nearest"

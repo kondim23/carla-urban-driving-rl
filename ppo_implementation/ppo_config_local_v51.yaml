@@ -1,0 +1,7 @@
+# Local settings for the fourth stage: left turns with calmer updates. Each step of the optimiser uses 128 decisions instead of
+# 32, because one round holds only about 25 turns. The rest is the same as in ppo_config_local_v50.yaml. Start it from a
+# network of that training with --start-from
+base: "ppo_config_local_v50.yaml"
+
+training:
+  minibatch_size: 128

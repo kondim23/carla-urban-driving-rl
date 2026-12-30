@@ -13,7 +13,7 @@ from ray.rllib.core.rl_module.torch import TorchRLModule
 from ray.rllib.evaluation.postprocessing import Postprocessing
 
 from ppo_implementation.ppo_pictures import NUM_LAYERS, mirror_packed, share_table, unpack_layers
-from ppo_implementation.ppo_navigator import NEXT_TURNS
+from ppo_implementation.ppo_navigator import NEXT_TURNS, OTHER_SIDE
 from ppo_implementation.ppo_route import COMMANDS
 from ppo_implementation.ppo_turn_area import LINE_SCALE
 
@@ -230,6 +230,47 @@ class JunctionNetwork(CommandNetwork):
                 layer.hidden.weight[:, :len(seen)][:, ~seen] = 0.0
 
 
+class TurnEyes(nn.Module):
+    """
+    Lets the last layer for a turn see the newest picture itself, next to the results of the picture layers. The picture is cut in blocks x blocks parts, with the share of each class in each part. A hidden layer gets
+    these shares and the other inputs, and its result is added to the output of the last layer. It is 0 at first.
+    With 'num_goals' 2 there are two hidden layers, and 'goal' chooses one for each decision: 0 nearest lane, 1 farthest
+    """
+
+    def __init__(self, num_channels, num_extra, num_outputs, blocks, hidden_size, extra_scale, num_goals=1):
+        super().__init__()
+        self.blocks, self.extra_scale = blocks, extra_scale
+        self.num_shares = num_channels * blocks ** 2
+        self.parts = nn.ModuleList()
+        for _ in range(num_goals):
+            hidden, output = nn.Linear(self.num_shares + num_extra, hidden_size), nn.Linear(hidden_size, num_outputs)
+            nn.init.xavier_uniform_(hidden.weight)
+            for weights in (hidden.bias, output.weight, output.bias):
+                nn.init.zeros_(weights)
+            with torch.no_grad():
+                hidden.weight[:, self.num_shares:] /= extra_scale
+            self.parts.append(nn.Sequential(hidden, nn.ReLU(), output))
+        # The usual shares and how much they change, from the pictures of the first round
+        self.register_buffer("is_measured", torch.tensor(False))
+        self.register_buffer("usual", torch.zeros(self.num_shares))
+        self.register_buffer("spread", torch.ones(self.num_shares))
+
+    def get_shares(self, layers):
+        return nn.functional.adaptive_avg_pool2d(layers, self.blocks).flatten(1)
+
+    def measure(self, shares):
+        spread = shares.std(0, correction=0)
+        self.usual.copy_(shares.mean(0))
+        self.spread.copy_(spread + 0.02 * spread.mean() + 1e-6)
+        self.is_measured.fill_(True)
+
+    def forward(self, layers, extra, goal=None):
+        shares = ((self.get_shares(layers) - self.usual) / self.spread).clamp(-4, 4)
+        joined = torch.cat([shares, extra * self.extra_scale], dim=1)
+        outputs = torch.stack([part(joined) for part in self.parts], dim=1)
+        return outputs[:, 0] if goal is None else outputs[torch.arange(len(outputs), device=outputs.device), goal]
+
+
 class PPOModel(TorchRLModule, InferenceOnlyAPI, ValueFunctionAPI):
     """Policy and value function, as two separate networks"""
 
@@ -332,6 +373,24 @@ class PPOModel(TorchRLModule, InferenceOnlyAPI, ValueFunctionAPI):
             self.policy_net.requires_grad_(False)
             self.locks_images = True
 
+        # Optional: 'blocks', 'hidden_size', 'by_lane' and 'sides', see TurnEyes. With 'by_lane', the lane after the turn
+        # chooses its part: the farthest one if the next turn goes to the other side, as the navigator does. 'sides': the turns
+        # that have eyes, by default the ones that learn. The eyes of a turn that does not learn are locked
+        self.turn_eyes = None
+        eyes = self.model_config.get("turn_eyes")
+        if eyes:
+            if not self.train_only_turns or not self.class_layers:
+                raise ValueError("'turn_eyes' needs 'train_only_turns' and 'class_layers'")
+            sides = eyes.get("sides", learning)
+            if not set(learning) <= set(sides) <= {"left", "right"}:
+                raise ValueError("Wrong 'sides' of 'turn_eyes': {}".format(sides))
+            channels = self.observation_space["image"].shape[0] * NUM_LAYERS
+            self.turn_eyes = nn.ModuleDict({side: TurnEyes(
+                channels, num_extra, 2 * num_actions, eyes["blocks"], eyes["hidden_size"],
+                self.model_config.get("extra_scale", 1.0), 2 if eyes.get("by_lane") else 1) for side in sides})
+            for side, part in self.turn_eyes.items():
+                part.requires_grad_(side in learning)
+
         # Optional: 'cost' and 'ramp_decisions', see get_steering_steps() and ppo_trainer.py
         self.smooth_steering = self.model_config.get("smooth_steering")
         if self.smooth_steering and not self.train_only_follow:
@@ -363,6 +422,9 @@ class PPOModel(TorchRLModule, InferenceOnlyAPI, ValueFunctionAPI):
         is_new = self.junction_net is not None and getattr(network, "junction_net", None) is None
         if is_new:
             weights.update({name: own for name, own in self.state_dict().items() if name.startswith("junction_net.")})
+        if self.turn_eyes is not None:
+            weights.update({name: own for name, own in self.state_dict().items()
+                            if name.startswith("turn_eyes.") and name not in weights})
         self.load_state_dict(weights)  # stops here if a part is missing
         if is_new:
             self.copy_to_junctions()
@@ -419,7 +481,7 @@ class PPOModel(TorchRLModule, InferenceOnlyAPI, ValueFunctionAPI):
     def run_policy(self, obs):
         """The network that drives, chosen for each decision"""
         if self.junction_net is None:
-            return self.run(self.policy_net, obs)
+            return self.add_eyes(self.run(self.policy_net, obs), obs)
         rows = self.in_junction(obs)
         if rows.all() or not rows.any():
             return self.run(self.junction_net if rows.any() else self.policy_net, obs)
@@ -429,6 +491,31 @@ class PPOModel(TorchRLModule, InferenceOnlyAPI, ValueFunctionAPI):
         outputs[rows] = inside
         outputs[~rows] = self.run(self.policy_net, {name: obs[name][~rows] for name in names})
         return outputs
+
+    def add_eyes(self, outputs, obs):
+        """The outputs of the last layers, and in the turns also the part of TurnEyes"""
+        if self.turn_eyes is None:
+            return outputs
+        extra = torch.cat([obs[name].float() for name in self.extra_inputs], dim=1)
+        for side, eyes in self.turn_eyes.items():
+            rows = (obs["command"][:, COMMANDS.index(side)] > 0) & (obs["lane_change"].sum(1) == 0)
+            if rows.any():
+                newest = obs["image"][rows][:, -1]
+                newest = self.pictures[newest] if newest.ndim == 1 else newest
+                goal = None
+                if len(eyes.parts) == 2:
+                    goal = obs["next_turn"][rows][:, NEXT_TURNS.index(OTHER_SIDE[side])].long()
+                part = eyes(unpack_layers(newest, self.class_table), extra[rows], goal)
+                outputs = outputs.index_put((rows.nonzero()[:, 0],), part, accumulate=True)
+        return outputs
+
+    def measure_eyes(self):
+        """Once, in the first update. The eyes still add 0 then, so the car drives the same"""
+        for eyes in self.turn_eyes.values():
+            if not eyes.is_measured and self.pictures is not None:
+                with torch.no_grad():
+                    eyes.measure(torch.cat([eyes.get_shares(unpack_layers(pictures, self.class_table))
+                                            for pictures in self.pictures.split(VALUE_CHUNK_SIZE)]))
 
     def raise_randomness(self, extra_log_std):
         """
@@ -492,7 +579,9 @@ class PPOModel(TorchRLModule, InferenceOnlyAPI, ValueFunctionAPI):
         ).split(first[0].out_channels, dim=1)
         if self.locks_images:
             policy = policy.detach()  # no gradients for the locked layers
-        return {Columns.ACTION_DIST_INPUTS: self.run_after_first(self.policy_net, obs, policy),
+        if self.turn_eyes is not None:
+            self.measure_eyes()
+        return {Columns.ACTION_DIST_INPUTS: self.add_eyes(self.run_after_first(self.policy_net, obs, policy), obs),
                 Columns.EMBEDDINGS: value}
 
     def train_junctions(self, batch, images):

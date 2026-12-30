@@ -1,0 +1,19 @@
+# Local settings for the fourth stage: right turns at junctions, the same way as the left ones. The layer for left turns and its
+# eyes are locked. The rest is the same as in ppo_config_local_v51.yaml. Start it from a network of that training with
+# --start-from. The layer for right turns is still a copy of the one for a lane change to the right
+base: "ppo_config_local_v51.yaml"
+
+env_config:
+  experiment:
+    hero:
+      random_start:
+        turn_drives:
+          sides: ["right"]
+
+model:
+  train_only_turns: "right"
+  turn_eyes:
+    sides: ["left", "right"]
+
+start_from:
+  extra_log_std: 0.3  # 1.35 times the standard deviation, only for the layer that learns
