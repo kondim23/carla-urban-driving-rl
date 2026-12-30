@@ -27,15 +27,18 @@ SPEED = 10.0, 18.0  # km/h
 class TurnDrives:
     def __init__(self, map_, test_junctions=(), later_share=0.5, command_before=5, own_ways=False,
                  blocked_ways=(), sides=("left", "right"), backward_rounds=None, meters_before=(BEFORE, BEFORE),
-                 only_lane=None):
+                 only_lane=None, nearest_shares=None):
         """
         'test_junctions': their turns are not for the training. 'later_share': of the drives that start between
         'command_before' meters before the junction and LAST_PLACE. 'blocked_ways': [road, lane] before the junction, where
         the own way touches something that the map does not know, for example a kerb.
-        'sides': of the drives, in turns. Also "straight", where the car keeps its lane. 'backward_rounds': two rounds of the training. Until the first one, all drives start
+        'sides': of the drives, in turns. A side can be in this list more than once. Also "straight", where the car keeps
+        its lane. 'backward_rounds': two rounds of the training. Until the first one, all drives start
         between FIRST_PLACE and LAST_PLACE of the way through the junction. From there on the earliest start moves back
         evenly, until it is 15 m before the junction in the second round. After it, 'later_share' counts
         'meters_before': the shortest and the longest way to the junction, for the drives that start before it. At most BEFORE
+        'nearest_shares': for example {"left": 0.67}, with 'own_ways': the share of the drives to this side that lead to
+        the nearest lane. Without it, every second one
         'only_lane': "nearest" or "farthest", with 'own_ways': all drives lead to this lane where the turn has both
         """
         self.later_share = later_share
@@ -45,6 +48,10 @@ class TurnDrives:
         if only_lane not in (None, "nearest", "farthest") or only_lane and not own_ways:
             raise ValueError("Wrong 'only_lane': {}".format(only_lane))
         self.only_lane = only_lane
+        self.nearest_shares = nearest_shares or {}
+        if self.nearest_shares and not own_ways or not all(
+                side in OTHER_SIDE and 0 <= share <= 1 for side, share in self.nearest_shares.items()):
+            raise ValueError("Wrong 'nearest_shares': {}".format(nearest_shares))
         self.command_before = command_before
         names = ["left", "right"] + ["straight"] * ("straight" in sides)
         self.turns = {side: [] for side in names}
@@ -52,7 +59,7 @@ class TurnDrives:
         self.map = map_ if own_ways else None
         self.farther = {}  # with 'own_ways': the same turn to the farthest lane, by the lane before the junction and side
         self.sides = list(sides)
-        self.last_side = random.choice(self.sides)
+        self.place = random.randrange(len(self.sides))  # of the last drive, in 'sides'
         self.backward_rounds = backward_rounds
         self.to_farther = {side: random.random() < 0.5 for side in self.turns}  # the last drive to this side
         for lane in self.get_last_points(map_):
@@ -99,11 +106,14 @@ class TurnDrives:
         A turn of the training and the meters from the junction to its start, negative before it. None without turns.
         'rounds': of the training until now
         """
-        self.last_side = self.sides[(self.sides.index(self.last_side) + 1) % len(self.sides)]
+        self.place = (self.place + 1) % len(self.sides)
+        self.last_side = self.sides[self.place]
         if not self.turns[self.last_side]:
             return None
         turns = self.turns[self.last_side]
         self.to_farther[self.last_side] = not self.to_farther[self.last_side]
+        if self.last_side in self.nearest_shares:
+            self.to_farther[self.last_side] = random.random() >= self.nearest_shares[self.last_side]
         if self.only_lane:
             self.to_farther[self.last_side] = self.only_lane == "farthest"
         if self.map is not None and self.to_farther[self.last_side]:

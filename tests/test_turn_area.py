@@ -45,6 +45,7 @@ PUSH = load("ppo_config_local_v56.yaml")
 NO_EYES = load("ppo_config_local_v57.yaml")
 RIGHT_PUSH = load("ppo_config_local_v58.yaml")
 WHOLE = load("ppo_config_local_v59.yaml")
+SWEEP = load("ppo_config_local_v60.yaml")
 WHEEL = copy.deepcopy(WHOLE)
 WHEEL["env_config"]["experiment"]["others"].update(wheel_input=True, wheel_speed=1.5)
 TURNS = copy.deepcopy(LEFT)
@@ -233,6 +234,26 @@ class TestTurnDrives(unittest.TestCase):
         for wrong in ({"only_lane": "nearest"}, {"only_lane": "left", "own_ways": True}):
             with self.assertRaises(ValueError):
                 self.make(**wrong)
+
+    def test_mix(self):
+        """v60: a side can come more than once, and two of three left turns lead to the nearest lane"""
+        start = SWEEP["env_config"]["experiment"]["hero"]["random_start"]
+        self.assertAlmostEqual(sum(start["drive_mix"].values()), 1)
+        self.assertEqual({side: start["turn_drives"]["sides"].count(side) for side in ("left", "right", "straight")},
+                         {"left": 3, "right": 2, "straight": 2})
+        with mock.patch("ppo_implementation.ppo_turn_drives.get_next_turns", lambda turn: ["left", "right", "straight"]):
+            drives, _ = self.make(own_ways=True, sides=["left", "right", "left"], nearest_shares={"left": 0.67})
+            turns = [drives.choose()[0] for _ in range(3000)]
+            self.assertEqual(sum(turn.side == "left" for turn in turns), 2000)
+            for side, share, delta in (("left", 0.67, 0.05), ("right", 0.5, 0.001)):
+                wanted = np.array([turn.wanted for turn in turns if turn.side == side])
+                self.assertAlmostEqual((wanted == 1).mean(), share, delta=delta)
+        for wrong in ({"nearest_shares": {"left": 0.5}}, {"nearest_shares": {"left": 2}, "own_ways": True},
+                      {"nearest_shares": {"straight": 0.5}, "own_ways": True}):
+            with self.assertRaises(ValueError):
+                self.make(**wrong)
+        experiment = PPOExperiment(SWEEP["env_config"]["experiment"])
+        self.assertEqual((experiment.wheel_trend, experiment.wheel_speed, experiment.wheel_play), (0.5, 1.5, 0.0))
 
     def test_all_before(self):
         """v44: no drive starts in the turn, and the way to the junction is 10 to 15 m long"""

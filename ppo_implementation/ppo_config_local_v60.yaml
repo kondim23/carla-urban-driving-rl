@@ -1,0 +1,20 @@
+# Local settings for the fourth stage, all together, with a steering that sweeps: the wheel follows the running average of the
+# decisions and has a top speed. More of the driving time changes the lane, and two of three left turns lead to the nearest
+# lane. Start it from a network of ppo_config_local_v59.yaml with --start-from
+base: "ppo_config_local_v59.yaml"
+
+env_config:
+  experiment:
+    hero:
+      random_start:
+        drive_mix:  # shares of the driving time
+          follow: 0.15
+          change: 0.3
+          junction: 0.55
+        turn_drives:
+          sides: ["left", "right", "straight", "left", "right", "left", "straight"]  # one after the other
+          nearest_shares:
+            left: 0.67
+    others:
+      wheel_trend: 0.5  # weight of the new decision in the average
+      wheel_speed: 1.5  # of the steering between -1 and 1, in a second
