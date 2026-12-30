@@ -61,6 +61,9 @@ class BaseExperiment(object):
         """Returns the actions"""
         raise NotImplementedError
 
+    def turn_wheel(self, control, seconds):
+        """Called before each tick of a decision, to change the control while the car drives"""
+
     def compute_action(self, action):
         """Given the action, returns a carla.VehicleControl() which will be applied to the hero
         

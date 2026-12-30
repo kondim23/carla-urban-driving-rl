@@ -45,6 +45,7 @@ class CarlaEnv(gym.Env):
         reward = 0
 
         for tick in range(1, self.ticks_per_decision + 1):
+            self.experiment.turn_wheel(control, self.core.config["timestep"])
             sensor_data = self.core.tick(control, meanwhile=lambda: self.experiment.update(self.core),
                                          has_images=tick == self.ticks_per_decision)
 

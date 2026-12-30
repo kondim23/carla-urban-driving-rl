@@ -45,6 +45,62 @@ class TestActions(unittest.TestCase):
         self.assertEqual(control("single", [0, 0]), [0, 0, 0])
 
 
+class TestWheel(unittest.TestCase):
+    @staticmethod
+    def drive(actions, **options):
+        """The steering in each of the 4 ticks of the decisions, and the experiment after them"""
+        others = {"framestack": 4, "max_time_idle": 600, "max_time_episode": 6400, "pedals": "single", **options}
+        experiment, steps = PPOExperiment({"others": others}), []
+        experiment.reset()
+        for steer in actions:
+            control = experiment.compute_action([0.5, steer])
+            for _ in range(4):
+                experiment.turn_wheel(control, 0.05)
+                steps.append(round(control.steer, 4))
+                assert experiment.last_action.steer == control.steer  # the reward gets the real steering
+        return steps, experiment
+
+    def test_off(self):
+        steps, experiment = self.drive([-0.5, 0.1])
+        self.assertEqual(steps, [-0.5] * 4 + [0.1] * 4)
+        self.assertAlmostEqual(experiment.wheel, 0.1, places=5)
+
+    def test_speed(self):
+        """2 in a second are 0.1 in a tick. The wheel stops at the wanted steering"""
+        self.assertEqual(self.drive([-0.25, 0.1], wheel_speed=2.0)[0], [-0.1, -0.2, -0.25, -0.25, -0.15, -0.05, 0.05, 0.1])
+
+    def test_continues(self):
+        """The wheel does not reach the first steering in one decision, and goes back from where it is"""
+        self.assertEqual(self.drive([1.0, 0.0], wheel_speed=1.0)[0], [0.05, 0.1, 0.15, 0.2, 0.15, 0.1, 0.05, 0.0])
+
+    def test_trend(self):
+        """Half of the new decision and half of the average before it"""
+        self.assertEqual(self.drive([0.4, 0.4, -0.2], wheel_trend=0.5)[0][::4], [0.2, 0.3, 0.05])
+
+    def test_play(self):
+        """Small corrections around a steering do nothing, a large one arrives at once, except for the play"""
+        self.assertEqual(self.drive([0.03, -0.04, 0.04, 0.5, 0.42, 0.3], wheel_play=0.05)[0][::4],
+                         [0.0, 0.0, 0.0, 0.45, 0.45, 0.35])
+
+    def test_together(self):
+        """First the average, then the play, then the speed"""
+        steps = self.drive([0.5, 0.5], wheel_trend=0.5, wheel_play=0.05, wheel_speed=1.0)[0]
+        self.assertEqual(steps, [0.05, 0.1, 0.15, 0.2, 0.25, 0.3, 0.325, 0.325])
+
+    def test_new_drive(self):
+        experiment = self.drive([1.0], wheel_speed=1.0, wheel_trend=0.5)[1]
+        experiment.reset()
+        self.assertEqual((experiment.wheel, experiment.wanted_wheel, experiment.trend), (0.0, 0.0, 0.0))
+
+    def test_wrong_speed(self):
+        for speed in (0, -1.0):
+            with self.assertRaises(ValueError):
+                self.drive([], wheel_speed=speed)
+        for options in ({"wheel_trend": 0}, {"wheel_trend": 1.5}, {"wheel_play": -0.1}):
+            with self.assertRaises(ValueError):
+                self.drive([], **options)
+
+
 class TestCameras(unittest.TestCase):
     def test_settings_decide_the_input(self):
         camera = {"type": "sensor.camera.semantic_segmentation", "image_size_x": 8, "image_size_y": 8}

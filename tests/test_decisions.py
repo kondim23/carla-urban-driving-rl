@@ -39,7 +39,8 @@ class FakeExperiment(PPOExperiment):
 
 class FakeCore:
     def __init__(self, crash_at=None, speed=10.0):
-        self.ticks, self.images, self.controls = 0, [], []
+        self.ticks, self.images, self.controls, self.steering = 0, [], [], []
+        self.config = {"timestep": 0.05}
         self.crash_at, self.speed = crash_at, speed
         self.hero = SimpleNamespace(speed=speed, get_location=lambda: SimpleNamespace(z=0.0))
         road = SimpleNamespace(transform=SimpleNamespace(location=SimpleNamespace(z=0.0)))
@@ -48,6 +49,7 @@ class FakeCore:
     def tick(self, control, meanwhile=None, has_images=True):
         self.ticks += 1
         self.controls.append(control)
+        self.steering.append(round(control.steer, 4))
         meanwhile()
         data = {}
         if has_images:
@@ -98,6 +100,14 @@ class TestDecisions(unittest.TestCase):
         self.assertEqual(env.experiment.decision_terms, {"tick": 10.0, "end": 0.0})
         self.assertEqual(env.experiment.decision_speeds, [10.0] * 4)
         self.assertEqual(env.step([0.5, 0.0])[1], 5 + 6 + 7 + 8)
+
+    def test_wheel(self):
+        """With 'wheel_speed', the car gets another steering in each tick, until the wheel is there"""
+        env = create(4)
+        env.experiment.wheel_speed = 1.0
+        env.step([0.5, -0.12])
+        env.step([0.5, 0.1])
+        self.assertEqual(env.core.steering, [-0.05, -0.1, -0.12, -0.12, -0.07, -0.02, 0.03, 0.08])
 
     def test_crash_in_the_middle(self):
         env = create(4, crash_at=6)

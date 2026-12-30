@@ -278,7 +278,7 @@ class PPOModel(TorchRLModule, InferenceOnlyAPI, ValueFunctionAPI):
         # Inputs next to the image, always in the same order
         self.extra_inputs = []
         if isinstance(self.observation_space, gym.spaces.Dict):
-            self.extra_inputs = [name for name in ("command", "light", "speed", "lane_change", "next_turn", "line")
+            self.extra_inputs = [name for name in ("command", "light", "speed", "lane_change", "next_turn", "line", "wheel")
                                  if name in self.observation_space.spaces]
         conv_filters = self.model_config["conv_filters"]
         self.class_layers = self.model_config.get("class_layers", False)
@@ -327,7 +327,7 @@ class PPOModel(TorchRLModule, InferenceOnlyAPI, ValueFunctionAPI):
             for network in (self.policy_net, self.value_net):
                 network.split_all(
                     self.model_config.get("signal_hidden_size"),
-                    sum(self.observation_space[name].shape[0] for name in ("next_turn", "line") if name in self.extra_inputs))
+                    sum(self.observation_space[name].shape[0] for name in ("next_turn", "line", "wheel") if name in self.extra_inputs))
         elif self.model_config.get("signal_hidden_size"):
             raise ValueError("'signal_hidden_size' needs 'signal_layers'")
 
@@ -527,7 +527,10 @@ class PPOModel(TorchRLModule, InferenceOnlyAPI, ValueFunctionAPI):
         images[rows] = mirror_packed(images[rows][:, :, self.model_config["mirror_cameras"]])
         next_turn = obs["next_turn"].clone()
         next_turn[rows] = next_turn[rows][:, [1, 0, 2, 3]]
-        return {**obs, "image": images, "next_turn": next_turn}
+        view = {**obs, "image": images, "next_turn": next_turn}
+        if "wheel" in obs:
+            view["wheel"] = torch.where(rows[:, None], -obs["wheel"], obs["wheel"])
+        return view
 
     def turn_back(self, outputs, obs):
         """See get_view()"""
@@ -788,8 +791,9 @@ class PPOModel(TorchRLModule, InferenceOnlyAPI, ValueFunctionAPI):
             mirrored["lane_change"] = obs["lane_change"].flip(1)
         if "next_turn" in obs:
             mirrored["next_turn"] = obs["next_turn"][:, [1, 0, 2, 3]]
-        if "line" in obs:
-            mirrored["line"] = -obs["line"]
+        for name in ("line", "wheel"):
+            if name in obs:
+                mirrored[name] = -obs[name]
         return mirrored
 
     def get_mirror_loss(self, obs, outputs, values):

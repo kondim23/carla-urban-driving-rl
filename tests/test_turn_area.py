@@ -45,6 +45,8 @@ PUSH = load("ppo_config_local_v56.yaml")
 NO_EYES = load("ppo_config_local_v57.yaml")
 RIGHT_PUSH = load("ppo_config_local_v58.yaml")
 WHOLE = load("ppo_config_local_v59.yaml")
+WHEEL = copy.deepcopy(WHOLE)
+WHEEL["env_config"]["experiment"]["others"].update(wheel_input=True, wheel_speed=1.5)
 TURNS = copy.deepcopy(LEFT)
 TURNS["model"]["train_only_turns"] = True
 
@@ -924,6 +926,20 @@ class TestWholeNetwork(unittest.TestCase):
         expected = torch.zeros_like(pushed)
         expected[right, 1] = farthest if obs["next_turn"][right, NEXT_TURNS.index("left")] else nearest
         self.assertTrue(torch.allclose(pushed, expected, atol=1e-5))
+
+    def test_wheel(self):
+        """With the steering wheel as a new input, the network drives the same until it learns, and then uses it"""
+        old, new = TestNewInputs.make(WHOLE, 1), TestNewInputs.make(WHEEL, 2)
+        self.assertEqual(new.extra_inputs, old.extra_inputs + ["wheel"])
+        new.load_with_new_inputs(old)
+        obs = TestJunctionNetwork.get_obs(self.CASES)
+        with torch.no_grad():
+            before = old._forward({"obs": obs})["action_dist_inputs"]
+            obs["wheel"] = torch.linspace(-1, 1, len(self.CASES))[:, None]
+            self.assertTrue(torch.allclose(new._forward({"obs": obs})["action_dist_inputs"], before, atol=1e-5))
+        new._forward_train({"obs": obs})["action_dist_inputs"].square().sum().backward()
+        for layer in new.policy_net.outputs[:3]:
+            self.assertGreater(float(layer.weight.grad[:, -1].abs().sum()), 0)
 
     def test_renews_once(self):
         """A training that goes on does not start them again"""

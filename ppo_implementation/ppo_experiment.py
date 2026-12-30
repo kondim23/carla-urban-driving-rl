@@ -119,6 +119,19 @@ class PPOExperiment(BaseExperiment):
         self.use_line_target = self.config["others"].get("line_target", False)  # only for the training, not an input
         if self.use_line_target and not self.use_next_turn:
             raise ValueError("'line_target' needs 'next_turn_input'")
+        # Optional: the most that the steering, from -1 to 1, changes in a second, see turn_wheel(). And its place as an input
+        self.wheel_speed = self.config["others"].get("wheel_speed")
+        # Optional, against small corrections that cancel each other, see get_calm_steering()
+        self.wheel_trend = self.config["others"].get("wheel_trend", 1.0)
+        self.wheel_play = self.config["others"].get("wheel_play", 0.0)
+        if not 0 < self.wheel_trend <= 1 or self.wheel_play < 0:
+            raise ValueError("'wheel_trend' has to be above 0 and at most 1, and 'wheel_play' not below 0")
+        self.use_wheel = self.config["others"].get("wheel_input", False)
+        if self.wheel_speed is not None and not self.wheel_speed > 0:
+            raise ValueError("'wheel_speed' has to be above 0")
+        if self.use_wheel and not self.use_route:
+            raise ValueError("The input for the steering wheel needs a route")
+        self.wheel = self.wanted_wheel = self.trend = 0.0
         self.reward_scale = self.config["others"].get("reward_scale", 1.0)
 
     def update(self, core):
@@ -175,6 +188,7 @@ class PPOExperiment(BaseExperiment):
         self.last_velocity = 0
         self.current_speed = 0.0  # km/h, from the same simulation step as the images
 
+        self.wheel = self.wanted_wheel = self.trend = 0.0  # straight ahead
         self.last_heading_deviation = 0
         self.last_turn = None  # the last direction in the console
 
@@ -212,6 +226,8 @@ class PPOExperiment(BaseExperiment):
             spaces["next_turn"] = Box(0.0, 1.0, (len(NEXT_TURNS),), np.float32)
         if self.use_line:
             spaces["line"] = Box(-MAX_LINE, MAX_LINE, (2 + len(LOOK_AHEAD),), np.float32)
+        if self.use_wheel:
+            spaces["wheel"] = Box(-1.0, 1.0, (1,), np.float32)
         if self.use_line_target:
             spaces["line_target"] = Box(-MAX_LINE, MAX_LINE, (len(LINE_SCALE),), np.float32)
         return Dict(spaces) if len(spaces) > 1 else image_space
@@ -233,9 +249,31 @@ class PPOExperiment(BaseExperiment):
         control.reverse = False
         control.handbrake = False
 
+        self.wanted_wheel = control.steer = self.get_calm_steering(control.steer)
         self.last_action = control
 
         return control
+
+    def get_calm_steering(self, steering):
+        """
+        The steering that the wheel moves to after a decision. 'wheel_trend' is the weight of the new decision in a running
+        average, so 1 is without it. With 'wheel_play', the wheel only moves when the steering is further away than this,
+        and only as far as needed: small corrections to both sides do nothing, and a large one has no delay
+        """
+        self.trend += self.wheel_trend * (steering - self.trend)
+        return min(max(self.wanted_wheel, self.trend - self.wheel_play), self.trend + self.wheel_play)
+
+    def turn_wheel(self, control, seconds):
+        """
+        Called before each tick. With 'wheel_speed', the steering moves towards the one that the network wants, and is not
+        there at once. The control is also the last action, so the reward gets the steering that the car really has
+        """
+        if self.wheel_speed is None:
+            self.wheel = self.wanted_wheel
+        else:
+            most = self.wheel_speed * seconds
+            self.wheel += min(max(self.wanted_wheel - self.wheel, -most), most)
+            control.steer = self.wheel
 
     def get_observation(self, sensor_data):
         """Function to do all the post processing of observations (sensor data).
@@ -284,6 +322,8 @@ class PPOExperiment(BaseExperiment):
             observation["line"] = (
                 self.reward_v2.green_area.get_line_vector() if isinstance(self.reward_v2.green_area, TurnArea)
                 else np.zeros(2 + len(LOOK_AHEAD), dtype=np.float32))
+        if self.use_wheel:
+            observation["wheel"] = np.array([self.wheel], dtype=np.float32)
         if self.use_line_target:
             observation["line_target"] = (
                 self.reward_v2.green_area.get_line_target() if isinstance(self.reward_v2.green_area, TurnArea)
