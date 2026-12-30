@@ -37,6 +37,12 @@ NEAREST = load("ppo_config_local_v49.yaml")
 BY_LANE = load("ppo_config_local_v50.yaml")
 CALMER = load("ppo_config_local_v51.yaml")
 EYES_RIGHT = load("ppo_config_local_v52.yaml")
+MIRROR = load("ppo_config_local_v53.yaml")
+TIGHTER = load("ppo_config_local_v54.yaml")
+FROM_END = load("ppo_config_local_v55.yaml")
+PUSH = load("ppo_config_local_v56.yaml")
+NO_EYES = load("ppo_config_local_v57.yaml")
+RIGHT_PUSH = load("ppo_config_local_v58.yaml")
 TURNS = copy.deepcopy(LEFT)
 TURNS["model"]["train_only_turns"] = True
 
@@ -713,6 +719,149 @@ class TestTurnEyes(unittest.TestCase):
         wrong["model"]["turn_eyes"]["sides"] = ["left"]
         with self.assertRaises(ValueError):
             TestNewInputs.make(wrong, 0)
+
+    def test_mirror(self):
+        """A right turn gives what the left layer gives in the mirrored situation, with the steering to the other side"""
+        new = copy.deepcopy(MIRROR)
+        self.assertTrue(new["model"].pop("mirror_right"))
+        self.assertEqual(sorted(new["model"].pop("mirror_cameras")), [0, 1, 2])
+        new["start_from"] = EYES_RIGHT["start_from"]
+        self.assertEqual(new, EYES_RIGHT)
+        left, model = TestNewInputs.make(CALMER, 1), TestNewInputs.make(MIRROR, 2)
+        left.load_with_new_inputs(TestNewInputs.make(LEFT, 0))
+        obs = self.make_table(left)
+        with torch.no_grad():
+            left._forward_train({"obs": obs})
+            for weights in [*left.policy_net.outputs[1].parameters(), *left.value_net.outputs[1].parameters(),
+                            *left.turn_eyes.parameters()]:
+                weights += 0.05 * torch.randn_like(weights)
+        model.load_with_new_inputs(left)
+        model.pictures = left.pictures
+        left.model_config = {**left.model_config, "mirror_cameras": MIRROR["model"]["mirror_cameras"]}
+        turning = {**obs, "command": torch.eye(4)[torch.full((8,), COMMANDS.index("right"))]}
+        mirrored = left.mirror(turning)
+        self.assertTrue((mirrored["command"][:, COMMANDS.index("left")] == 1).all())
+        with torch.no_grad():
+            expected = left.run_policy(mirrored) * torch.tensor([1.0, -1.0, 1.0, 1.0])
+            self.assertGreater(expected[:, 1].std(), 0.001)
+            self.assertTrue(torch.allclose(model.run_policy(turning), expected, atol=1e-4))
+            self.assertTrue(torch.allclose(model.compute_values({"obs": turning}),
+                                           left.run(left.value_net, mirrored).squeeze(-1), atol=1e-4))
+            self.assertTrue(torch.equal(model.run_policy(obs), left.run_policy(obs)))  # all other drives are the same
+        result = model._forward_train({"obs": turning})
+        self.assertTrue(torch.allclose(result["action_dist_inputs"], expected, atol=1e-4))
+        targets = {"obs": turning, "value_targets": torch.zeros(8)}
+        self.assertTrue(torch.allclose(model.compute_values(targets, result["embeddings"]), model.compute_values(targets),
+                                       atol=1e-4))
+        again = TestNewInputs.make(MIRROR, 3)  # going on does not copy again
+        with torch.no_grad():
+            model.policy_net.outputs[2].bias += 1
+        again.load_with_new_inputs(model)
+        for name, value in model.state_dict().items():
+            self.assertTrue(torch.equal(value, again.state_dict()[name]), name)
+
+    def test_right_steering(self):
+        """Right turns start with more steering, also in the training, and nothing else changes. Going on keeps it"""
+        new = copy.deepcopy(TIGHTER)
+        factor = new["model"].pop("right_steering")
+        self.assertEqual(new, MIRROR)
+        left, once, more = (TestNewInputs.make(settings, 1) for settings in (CALMER, MIRROR, TIGHTER))
+        left.load_with_new_inputs(TestNewInputs.make(LEFT, 0))
+        obs = self.make_table(left)
+        with torch.no_grad():
+            left._forward_train({"obs": obs})
+        for model in (once, more):
+            model.load_with_new_inputs(left)
+            model.pictures = left.pictures
+        turning = {**obs, "command": torch.eye(4)[torch.full((8,), COMMANDS.index("right"))]}
+        with torch.no_grad():
+            expected = once.run_policy(turning) * torch.tensor([1.0, factor, 1.0, 1.0])
+            self.assertTrue(torch.allclose(more.run_policy(turning), expected, atol=1e-5))
+            self.assertTrue(torch.equal(more.run_policy(obs), once.run_policy(obs)))
+        again = TestNewInputs.make(TIGHTER, 3)
+        again.load_with_new_inputs(more)
+        for name, value in more.state_dict().items():
+            self.assertTrue(torch.equal(value, again.state_dict()[name]), name)
+        self.assertTrue(torch.allclose(more._forward_train({"obs": turning})["action_dist_inputs"], expected, atol=1e-4))
+        for settings, value in ((CALMER, 2.0), (TIGHTER, 0.0)):
+            wrong = copy.deepcopy(settings)
+            wrong["model"]["right_steering"] = value
+            with self.assertRaises(ValueError):
+                TestNewInputs.make(wrong, 0)
+
+    def test_from_end(self):
+        """Only the starts are different, and the network of the training before goes on as it is"""
+        new = copy.deepcopy(FROM_END)
+        drives = new["env_config"]["experiment"]["hero"]["random_start"]["turn_drives"]
+        self.assertEqual(drives["later_share"], 0.5)
+        drives["later_share"] = 0.0
+        self.assertEqual(new, TIGHTER)
+
+    def test_right_push(self):
+        """The steering of right turns starts with a constant push, of its own for each lane. Nothing else changes"""
+        new = copy.deepcopy(PUSH)
+        push = new["model"].pop("right_push")
+        new["model"]["right_steering"] = FROM_END["model"]["right_steering"]
+        self.assertEqual(new, FROM_END)
+        plain = copy.deepcopy(PUSH)
+        del plain["model"]["right_push"]
+        left, without, model = (TestNewInputs.make(settings, 1) for settings in (CALMER, plain, PUSH))
+        left.load_with_new_inputs(TestNewInputs.make(LEFT, 0))
+        obs = self.make_table(left)
+        with torch.no_grad():
+            left._forward_train({"obs": obs})
+        for one in (without, model):
+            one.load_with_new_inputs(left)
+            one.pictures = left.pictures
+        turning = {**obs, "command": torch.eye(4)[torch.full((8,), COMMANDS.index("right"))]}
+        expected = torch.zeros(8, 4)
+        expected[:, 1] = torch.where(obs["next_turn"][:, NEXT_TURNS.index("left")] > 0, push[1], push[0])
+        with torch.no_grad():
+            change = model.run_policy(turning) - without.run_policy(turning)
+            self.assertTrue(torch.allclose(change, expected, atol=1e-5))
+            self.assertTrue(torch.equal(model.run_policy(obs), without.run_policy(obs)))
+        for settings in (CALMER, PUSH):
+            wrong = copy.deepcopy(settings)
+            wrong["model"]["right_push"] = [0.1]
+            with self.assertRaises(ValueError):
+                TestNewInputs.make(wrong, 0)
+
+    def test_without_eyes(self):
+        """The same as with the eyes, and only the layer for left turns learns"""
+        self.assertIsNone(NO_EYES["model"]["turn_eyes"])
+        new = copy.deepcopy(NO_EYES)
+        new["model"]["turn_eyes"] = CALMER["model"]["turn_eyes"]
+        self.assertEqual(new, CALMER)
+        model = TestNewInputs.make(NO_EYES, 1)
+        self.assertIsNone(model.turn_eyes)
+        obs = self.make_table(model)
+        model._forward_train({"obs": obs})["action_dist_inputs"].sum().backward()
+        learning = {".".join(name.split(".")[:3]) for name, weights in model.named_parameters()
+                    if weights.grad is not None and name.startswith("policy")}
+        self.assertEqual(learning, {"policy_net.outputs.1"})
+
+    def test_push_without_eyes(self):
+        """The layer for right turns gets its push once, larger for the nearest lane. The other layers stay"""
+        self.assertIsNone(RIGHT_PUSH["model"]["turn_eyes"])
+        nearest, farthest = RIGHT_PUSH["model"]["right_push"]
+        old, model = TestNewInputs.make(NO_EYES, 1), TestNewInputs.make(RIGHT_PUSH, 2)
+        model.load_with_new_inputs(old)
+        obs = self.make_table(old)
+        model.pictures = old.pictures
+        turning = {**obs, "command": torch.eye(4)[torch.full((8,), COMMANDS.index("right"))]}
+        expected = torch.zeros(8, 4)
+        expected[:, 1] = torch.where(obs["next_turn"][:, NEXT_TURNS.index("left")] > 0, farthest, nearest)
+        with torch.no_grad():
+            self.assertTrue(torch.allclose(model.run_policy(turning) - old.run_policy(turning), expected, atol=1e-5))
+            self.assertTrue(torch.equal(model.run_policy(obs), old.run_policy(obs)))
+        again = TestNewInputs.make(RIGHT_PUSH, 3)
+        again.load_with_new_inputs(model)
+        for name, value in model.state_dict().items():
+            self.assertTrue(torch.equal(value, again.state_dict()[name]), name)
+        model._forward_train({"obs": turning})["action_dist_inputs"].sum().backward()
+        learning = {".".join(name.split(".")[:3]) for name, weights in model.named_parameters()
+                    if weights.grad is not None and name.startswith("policy")}
+        self.assertEqual(learning, {"policy_net.outputs.2"})
 
     def test_shares(self):
         """Each number is the share of one class in one part of the newest picture"""

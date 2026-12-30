@@ -1,0 +1,7 @@
+# Local settings for the fourth stage: left turns only from the picture layers, with the calmer updates and without
+# 'turn_eyes'. The rest is the same as in ppo_config_local_v51.yaml. Start it from a network of
+# ppo_config_local_v42.yaml with --start-from
+base: "ppo_config_local_v51.yaml"
+
+model:
+  turn_eyes: null

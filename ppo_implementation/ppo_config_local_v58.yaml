@@ -1,0 +1,20 @@
+# Local settings for the fourth stage: right turns only from the picture layers. The layer for right turns starts as a copy of
+# the one for a lane change to the right, with a constant push into the turn, because the right turns are tight. Half of the
+# drives start inside the turn or in the last 5 m before it. Only this layer learns. The rest is the same as in
+# ppo_config_local_v57.yaml. Start it from a network of ppo_config_local_v42.yaml or v57 with --start-from
+base: "ppo_config_local_v57.yaml"
+
+env_config:
+  experiment:
+    hero:
+      random_start:
+        turn_drives:
+          sides: ["right"]
+          later_share: 0.5
+
+model:
+  train_only_turns: "right"
+  right_push: [0.25, 0.13]  # to the nearest and to the farthest lane, of a steering between -1 and 1
+
+start_from:
+  extra_log_std: 0.3  # 1.35 times the standard deviation, only for the layer that learns

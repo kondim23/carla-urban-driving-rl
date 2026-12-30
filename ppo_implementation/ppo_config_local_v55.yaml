@@ -1,0 +1,11 @@
+# Local settings for the fourth stage: right turns, also learned from the end. Half of the drives start inside the turn or in
+# the last 5 m before it, near its line and with speed. The others start before the junction as in ppo_config_local_v54.yaml,
+# and the rest is the same too. Start it from a network of that training with --start-from
+base: "ppo_config_local_v54.yaml"
+
+env_config:
+  experiment:
+    hero:
+      random_start:
+        turn_drives:
+          later_share: 0.5

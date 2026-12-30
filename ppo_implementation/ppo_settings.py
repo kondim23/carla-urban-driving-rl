@@ -42,7 +42,7 @@ def load_settings(path):
     experiment["others"]["pack_images"] = settings["model"].get("class_layers", False)
 
     # A mirror also changes the places of the cameras on the left and on the right
-    if settings["model"].get("mirror_loss"):
+    if settings["model"].get("mirror_loss") or settings["model"].get("mirror_right"):
         cameras = [name for name, sensor in experiment["hero"]["sensors"].items()
                    if sensor["type"].startswith("sensor.camera")][::-1]
         settings["model"]["mirror_cameras"] = [cameras.index(

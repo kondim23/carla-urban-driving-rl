@@ -391,6 +391,24 @@ class PPOModel(TorchRLModule, InferenceOnlyAPI, ValueFunctionAPI):
             for side, part in self.turn_eyes.items():
                 part.requires_grad_(side in learning)
 
+        # Optional: a right turn is driven as a left turn in a mirror, see get_view(). The layer for right turns and its eyes
+        # start as copies of the ones for left turns
+        self.mirror_right = self.model_config.get("mirror_right", False)
+        # Optional: the copies start with this many times the steering, because right turns are tighter than left ones
+        self.right_steering = self.model_config.get("right_steering", 1.0)
+        if self.right_steering <= 0 or self.right_steering != 1.0 and not self.mirror_right:
+            raise ValueError("'right_steering' has to be above 0 and needs 'mirror_right'")
+        # Optional: added to the steering of the layer for right turns at the start, for the nearest and for the farthest
+        # lane. With 'mirror_right' in the parts of 'turn_eyes', else in the last layer, see add_right_push()
+        self.right_push = self.model_config.get("right_push")
+        if self.right_push is not None and not (len(self.right_push) == 2 and self.train_only_turns == "right" and (
+                len(self.turn_eyes["right"].parts) == 2 if self.mirror_right else "next_turn" in self.extra_inputs)):
+            raise ValueError("'right_push' needs two numbers, 'train_only_turns: \"right\"' and the next turn as an input. "
+                             "With 'mirror_right' it needs 'by_lane' in 'turn_eyes'")
+        if self.mirror_right and (self.turn_eyes is None or set(self.turn_eyes) != {"left", "right"}
+                                  or self.train_only_turns != "right" or "line" in self.extra_inputs):
+            raise ValueError("'mirror_right' needs 'turn_eyes' for both sides and 'train_only_turns: \"right\"', without 'line'")
+
         # Optional: 'cost' and 'ramp_decisions', see get_steering_steps() and ppo_trainer.py
         self.smooth_steering = self.model_config.get("smooth_steering")
         if self.smooth_steering and not self.train_only_follow:
@@ -430,6 +448,76 @@ class PPOModel(TorchRLModule, InferenceOnlyAPI, ValueFunctionAPI):
             self.copy_to_junctions()
         if self.train_only_turns and not network.model_config.get("train_only_turns", False):
             self.copy_changes_to_turns()
+        if self.mirror_right and not getattr(network, "mirror_right", False):
+            self.copy_left_to_right()
+        elif self.right_push and not self.mirror_right and not network.model_config.get("right_push"):
+            self.add_right_push()
+
+    def add_right_push(self):
+        """The next turn chooses the lane, as for the navigator: to the farthest one if it goes left"""
+        nearest, farthest = self.right_push
+        sizes = [self.observation_space[name].shape[0] for name in self.extra_inputs]
+        first = sum(sizes[self.extra_inputs.index("next_turn"):])  # counted from the last input
+        with torch.no_grad():
+            layer = self.policy_net.outputs[ALL_LAYERS.index("right")]
+            layer.bias[1] += nearest  # the steering is the second action
+            next_left = layer.weight.shape[1] - first + NEXT_TURNS.index("left")
+            layer.weight[1, next_left] += (farthest - nearest) / self.policy_net.extra_scale
+
+    def copy_left_to_right(self):
+        """The layer for right turns and its eyes become copies of the ones for left. "right" is for them what "left" was"""
+        left, right = (COMMANDS.index(side) for side in ("left", "right"))
+        with torch.no_grad():
+            for network in (self.policy_net, self.value_net):
+                turn = network.outputs[ALL_LAYERS.index("right")]
+                turn.load_state_dict(network.outputs[ALL_LAYERS.index("left")].state_dict())
+                for layer in (turn, getattr(turn, "hidden", None)):
+                    if layer is not None:
+                        first = layer.weight.shape[1] - network.num_inputs  # the directions are the first of the other numbers
+                        layer.weight[:, first + right] = layer.weight[:, first + left]
+            eyes = self.turn_eyes["right"]
+            eyes.load_state_dict(self.turn_eyes["left"].state_dict())
+            for part in eyes.parts:
+                part[0].weight[:, eyes.num_shares + right] = part[0].weight[:, eyes.num_shares + left]
+            # In the weights, not after the network, so that the steps of the training keep their size
+            turn = self.policy_net.outputs[ALL_LAYERS.index("right")]
+            for layer in (turn, getattr(turn, "hidden_output", None), *(part[2] for part in eyes.parts)):
+                if layer is not None:
+                    layer.weight[1] *= self.right_steering  # the steering is the second action
+                    if layer.bias is not None:
+                        layer.bias[1] *= self.right_steering
+            for part, push in zip(eyes.parts, self.right_push or ()):
+                part[2].bias[1] -= push  # to the left in the mirror
+
+    def get_view(self, obs):
+        """
+        With 'mirror_right': in a right turn, the networks see the pictures and the next turn as in a mirror, and
+        turn_back() changes the side of the steering. The direction stays "right", so that it has its own layer
+        """
+        if not self.mirror_right:
+            return obs
+        rows = self.get_rows_of(obs, "right")
+        if not rows.any():
+            return obs
+        images = obs["image"]
+        images = self.pictures[images] if images.ndim == 2 else images.clone()
+        images[rows] = mirror_packed(images[rows][:, :, self.model_config["mirror_cameras"]])
+        next_turn = obs["next_turn"].clone()
+        next_turn[rows] = next_turn[rows][:, [1, 0, 2, 3]]
+        return {**obs, "image": images, "next_turn": next_turn}
+
+    def turn_back(self, outputs, obs):
+        """See get_view()"""
+        if not self.mirror_right:
+            return outputs
+        side = torch.ones_like(outputs)
+        side[self.get_rows_of(obs, "right"), 1] = -1  # the steering is the second action. Its randomness stays the same
+        return outputs * side
+
+    @staticmethod
+    def get_rows_of(obs, side):
+        """The decisions in a turn to this side. A signal for a lane change is more important"""
+        return (obs["command"][:, COMMANDS.index(side)] > 0) & (obs["lane_change"].sum(1) == 0)
 
     def copy_changes_to_turns(self):
         """
@@ -481,7 +569,8 @@ class PPOModel(TorchRLModule, InferenceOnlyAPI, ValueFunctionAPI):
     def run_policy(self, obs):
         """The network that drives, chosen for each decision"""
         if self.junction_net is None:
-            return self.add_eyes(self.run(self.policy_net, obs), obs)
+            view = self.get_view(obs)
+            return self.turn_back(self.add_eyes(self.run(self.policy_net, view), view), obs)
         rows = self.in_junction(obs)
         if rows.all() or not rows.any():
             return self.run(self.junction_net if rows.any() else self.policy_net, obs)
@@ -498,13 +587,14 @@ class PPOModel(TorchRLModule, InferenceOnlyAPI, ValueFunctionAPI):
             return outputs
         extra = torch.cat([obs[name].float() for name in self.extra_inputs], dim=1)
         for side, eyes in self.turn_eyes.items():
-            rows = (obs["command"][:, COMMANDS.index(side)] > 0) & (obs["lane_change"].sum(1) == 0)
+            rows = self.get_rows_of(obs, side)
             if rows.any():
                 newest = obs["image"][rows][:, -1]
                 newest = self.pictures[newest] if newest.ndim == 1 else newest
                 goal = None
                 if len(eyes.parts) == 2:
-                    goal = obs["next_turn"][rows][:, NEXT_TURNS.index(OTHER_SIDE[side])].long()
+                    is_mirrored = self.mirror_right and side == "right"
+                    goal = obs["next_turn"][rows][:, NEXT_TURNS.index(side if is_mirrored else OTHER_SIDE[side])].long()
                 part = eyes(unpack_layers(newest, self.class_table), extra[rows], goal)
                 outputs = outputs.index_put((rows.nonzero()[:, 0],), part, accumulate=True)
         return outputs
@@ -566,7 +656,7 @@ class PPOModel(TorchRLModule, InferenceOnlyAPI, ValueFunctionAPI):
     def _forward_train(self, batch, **kwargs):
         # Both networks get the same images. One convolution with the filters of both gives the same
         # numbers as two, but reads the images only once. This is the slowest layer
-        obs = batch[Columns.OBS]
+        obs = self.get_view(batch[Columns.OBS])
         images = self.prepare(obs["image"] if self.extra_inputs else obs)
         if self.junction_net is not None:
             return self.train_junctions(batch, images)
@@ -581,8 +671,8 @@ class PPOModel(TorchRLModule, InferenceOnlyAPI, ValueFunctionAPI):
             policy = policy.detach()  # no gradients for the locked layers
         if self.turn_eyes is not None:
             self.measure_eyes()
-        return {Columns.ACTION_DIST_INPUTS: self.add_eyes(self.run_after_first(self.policy_net, obs, policy), obs),
-                Columns.EMBEDDINGS: value}
+        outputs = self.add_eyes(self.run_after_first(self.policy_net, obs, policy), obs)
+        return {Columns.ACTION_DIST_INPUTS: self.turn_back(outputs, obs), Columns.EMBEDDINGS: value}
 
     def train_junctions(self, batch, images):
         """
@@ -676,14 +766,14 @@ class PPOModel(TorchRLModule, InferenceOnlyAPI, ValueFunctionAPI):
 
         if Postprocessing.VALUE_TARGETS in batch:
             if embeddings is None:
-                return self.run(self.value_net, obs).squeeze(-1)
-            return self.run_after_first(self.value_net, obs, embeddings).squeeze(-1)
+                return self.run(self.value_net, self.get_view(obs)).squeeze(-1)
+            return self.run_after_first(self.value_net, self.get_view(obs), embeddings).squeeze(-1)
 
         # No targets yet: RLlib is computing them for whole episodes, before the update. This needs
         # no gradients. The values are kept in the batch, because the value loss clips around them.
         with torch.no_grad():
             values = torch.cat([
-                self.run(self.value_net, chunk).squeeze(-1)
+                self.run(self.value_net, self.get_view(chunk)).squeeze(-1)
                 for chunk in self.split(obs)
             ])
         batch[Columns.VF_PREDS] = values

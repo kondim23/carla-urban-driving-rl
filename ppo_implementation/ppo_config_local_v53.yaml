@@ -1,0 +1,11 @@
+# Local settings for the fourth stage: right turns, driven as left turns in a mirror. In a right turn, the networks see the
+# pictures and the next turn as in a mirror, and the steering goes to the other side. The layer for right turns and its eyes
+# start as copies of the ones for left turns, and then only they learn. The rest is the same as in ppo_config_local_v52.yaml.
+# Start it from a network of ppo_config_local_v51.yaml with --start-from
+base: "ppo_config_local_v52.yaml"
+
+model:
+  mirror_right: True
+
+start_from:
+  extra_log_std: 0.0  # the copied layer is already trained

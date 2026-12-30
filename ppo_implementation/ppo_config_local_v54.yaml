@@ -1,0 +1,7 @@
+# Local settings for the fourth stage: right turns, driven as left turns in a mirror. The copied layer and its eyes start
+# with 5 times the steering, because the right turns of the town have about half the radius of the left ones. The rest is the
+# same as in ppo_config_local_v53.yaml. Start it from a network of ppo_config_local_v51.yaml with --start-from
+base: "ppo_config_local_v53.yaml"
+
+model:
+  right_steering: 5.0
