@@ -182,6 +182,7 @@ class CommandNetwork(nn.Module):
 
 
 JUNCTION_LAYERS = ("left", "right", "straight")
+NUM_SIZES = 2  # the distance and the angle to the line, which the value network also gets without their side
 
 
 class JunctionNetwork(CommandNetwork):
@@ -299,7 +300,10 @@ class PPOModel(TorchRLModule, InferenceOnlyAPI, ValueFunctionAPI):
             self.policy_net = CommandNetwork(
                 obs_shape, conv_filters, num_extra, 2 * num_actions, **layers,
                 output_scale=self.model_config.get("initial_policy_scale", 1.0))
-            self.value_net = CommandNetwork(obs_shape, conv_filters, num_extra, 1, **layers)
+            # Optional: the value network also gets the true place on the line of the turn, see get_extra(). It never drives
+            self.value_sees_line = (self.model_config.get("whole_network") or {}).get("value_sees_line", False)
+            num_line = len(LINE_SCALE) + NUM_SIZES if self.value_sees_line else 0
+            self.value_net = CommandNetwork(obs_shape, conv_filters, num_extra + num_line, 1, **layers)
             output = self.policy_net.output
         else:
             obs_shape = self.get_input_shape(self.observation_space.shape)
@@ -327,7 +331,8 @@ class PPOModel(TorchRLModule, InferenceOnlyAPI, ValueFunctionAPI):
             for network in (self.policy_net, self.value_net):
                 network.split_all(
                     self.model_config.get("signal_hidden_size"),
-                    sum(self.observation_space[name].shape[0] for name in ("next_turn", "line", "wheel") if name in self.extra_inputs))
+                    sum(self.observation_space[name].shape[0] for name in ("next_turn", "line", "wheel") if name in self.extra_inputs)
+                    + (num_line if network is self.value_net else 0))
         elif self.model_config.get("signal_hidden_size"):
             raise ValueError("'signal_hidden_size' needs 'signal_layers'")
 
@@ -365,6 +370,8 @@ class PPOModel(TorchRLModule, InferenceOnlyAPI, ValueFunctionAPI):
                     self.model_config.get("signal_layers", False)) or "next_turn" not in self.extra_inputs:
                 raise ValueError("'whole_network' needs 'class_layers', 'signal_layers' and 'next_turn_input: True', without "
                                  "'train_only_...' and 'junction_layers'")
+            if self.value_sees_line and "line_target" not in self.observation_space.spaces:
+                raise ValueError("'value_sees_line' needs 'line_target: True'")
             self.register_buffer("is_renewed", torch.tensor(not self.whole_network.get("renew_below")))
             if self.whole_network.get("exercise_size"):
                 if "line_target" not in self.observation_space.spaces:
@@ -451,7 +458,8 @@ class PPOModel(TorchRLModule, InferenceOnlyAPI, ValueFunctionAPI):
                         weights["{}.outputs.{}.{}".format(part, number, name)] = old
         if self.model_config.get("signal_hidden_size") and not network.model_config.get("signal_hidden_size"):
             weights.update({name: own for name, own in self.state_dict().items() if ".hidden" in name})
-        if self.extra_inputs != network.extra_inputs:
+        if self.extra_inputs != network.extra_inputs or (
+                getattr(self, "value_sees_line", False) and not getattr(network, "value_sees_line", False)):
             for name, own in self.state_dict().items():
                 old = weights.get(name)
                 if old is not None and own.ndim == old.ndim > 1 and own.shape[1] > old.shape[1]:
@@ -711,11 +719,20 @@ class PPOModel(TorchRLModule, InferenceOnlyAPI, ValueFunctionAPI):
             return unpack_layers(images, self.class_table, self.padding)
         return nn.functional.pad(images.float(), self.padding)  # the class numbers, not scaled
 
+    def get_extra(self, network, obs):
+        """
+        The inputs next to the pictures. With 'value_sees_line', the value network, which only judges in the training, also
+        gets the true place on the line of the turn, and how far beside and how turned away the car is to either side
+        """
+        extra = [obs[name].float() for name in self.extra_inputs]
+        if self.value_sees_line and network is not self.policy_net:
+            extra += [obs["line_target"], obs["line_target"][:, :NUM_SIZES].abs()]
+        return torch.cat(extra, dim=1)
+
     def run(self, network, obs):
         images = self.prepare(obs["image"] if self.extra_inputs else obs)
         if self.extra_inputs:
-            extra = torch.cat([obs[name].float() for name in self.extra_inputs], dim=1)
-            return network(images, extra)
+            return network(images, self.get_extra(network, obs))
         return network(images)
 
     def _forward(self, batch, **kwargs):
@@ -833,13 +850,12 @@ class PPOModel(TorchRLModule, InferenceOnlyAPI, ValueFunctionAPI):
         rest = self.get_layers(network)[2:](first)
         if not self.extra_inputs:
             return rest
-        extra = torch.cat([obs[name].float() for name in self.extra_inputs], dim=1)
-        return network.combine(rest, extra)
+        return network.combine(rest, self.get_extra(network, obs))
 
     def split(self, obs):
         if self.extra_inputs:
-            chunks = zip(*(obs[name].split(VALUE_CHUNK_SIZE) for name in ["image"] + self.extra_inputs))
-            return [dict(zip(["image"] + self.extra_inputs, chunk)) for chunk in chunks]
+            names = ["image"] + self.extra_inputs + (["line_target"] if self.value_sees_line else [])
+            return [dict(zip(names, chunk)) for chunk in zip(*(obs[name].split(VALUE_CHUNK_SIZE) for name in names))]
         return obs.split(VALUE_CHUNK_SIZE)
 
     def compute_values(self, batch, embeddings=None):

@@ -184,7 +184,7 @@ These settings in the `model` part of a settings file are optional:
 | `mirror_right` | With `turn_eyes`: a right turn is driven as a left turn in a mirror. The layer for right turns starts as a copy of the one for left turns |
 | `right_steering` | With `mirror_right`: the copy starts with this many times the steering |
 | `right_push` | A constant steering that the layer for right turns starts with, to the nearest and to the farthest lane |
-| `whole_network` | With `signal_layers`: all layers learn. `image_lr`: learning rate of the image layers that drive, `renew_below`: image channels that are active in a smaller share of the images start again in the first update, `exercise_size` and `exercise_weight`: a small part learns to guess the line of the turn from the image features, and this guess never drives |
+| `whole_network` | With `signal_layers`: all layers learn. `image_lr`: learning rate of the image layers that drive, `renew_below`: image channels that are active in a smaller share of the images start again in the first update, `exercise_size` and `exercise_weight`: a small part learns to guess the line of the turn from the image features, and this guess never drives. `value_sees_line`: the value network, which only judges the drives in the training, also gets the true place on the line of the turn |
 | `junction_layers` | With `signal_layers`: a second network with its own image layers drives and learns inside the junctions. The first one is locked and drives everywhere else |
 
 ## Goals

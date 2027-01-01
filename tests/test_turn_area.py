@@ -1024,6 +1024,47 @@ class TestWholeNetwork(unittest.TestCase):
         for layer in new.policy_net.outputs[:3]:
             self.assertGreater(float(layer.weight.grad[:, -1].abs().sum()), 0)
 
+    def make_with_line(self):
+        settings = copy.deepcopy(WHOLE)
+        settings["model"]["whole_network"]["value_sees_line"] = True
+        old, new = TestNewInputs.make(WHOLE, 1), TestNewInputs.make(settings, 2)
+        new.load_with_new_inputs(old)
+        return settings, old, new, TestJunctionNetwork.get_obs(self.CASES)
+
+    def test_value_sees_line(self):
+        """The value network gets the true place on the line. At first nothing changes, and the driving never uses it"""
+        settings, old, new, obs = self.make_with_line()
+        batch = {"obs": obs, "value_targets": torch.zeros(len(self.CASES))}
+        with torch.no_grad():
+            self.assertTrue(torch.allclose(new.compute_values(dict(batch)), old.compute_values(dict(batch)), atol=1e-5))
+            drives = new._forward({"obs": obs})["action_dist_inputs"]
+            self.assertTrue(torch.allclose(drives, old._forward({"obs": obs})["action_dist_inputs"], atol=1e-5))
+        optimiser = torch.optim.Adam(new.value_net.parameters(), lr=1e-3)
+        for _ in range(3):
+            optimiser.zero_grad()
+            (new.compute_values(dict(batch)) - 1).square().sum().backward()
+            optimiser.step()
+        moved = {**obs, "line_target": obs["line_target"] + 0.5}
+        with torch.no_grad():
+            values = [new.compute_values({**batch, "obs": o}) for o in (obs, moved)]
+            self.assertTrue(((values[0] - values[1]).abs() > 1e-6).all())
+            in_parts = new.compute_values({"obs": moved})  # as before an update
+            out = new._forward_train({"obs": moved})
+            in_training = new.compute_values({**batch, "obs": moved}, embeddings=out["embeddings"])
+            for other in (in_parts, in_training):
+                self.assertTrue(torch.allclose(other, values[1], atol=1e-4))
+            for result in (out, new._forward({"obs": moved})):
+                self.assertTrue(torch.allclose(result["action_dist_inputs"], drives, atol=1e-4))
+        for network, place in ((old, obs), (new, moved)):  # a network that only drives has no value network
+            driver = copy.deepcopy(network)
+            del driver.value_net
+            with torch.no_grad():
+                self.assertTrue(torch.allclose(driver._forward({"obs": place})["action_dist_inputs"], drives, atol=1e-4))
+        again = TestNewInputs.make(settings, 5)
+        again.load_with_new_inputs(new)  # a training that goes on keeps what it has learned
+        for name, value in new.state_dict().items():
+            self.assertTrue(torch.equal(value, again.state_dict()[name]), name)
+
     def test_renews_once(self):
         """A training that goes on does not start them again"""
         _, new, obs = self.make()
