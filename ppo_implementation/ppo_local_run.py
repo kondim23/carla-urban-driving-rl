@@ -50,19 +50,22 @@ def get_kl_factor(checkpoint):
     raise ValueError("{} has no results of iteration {}".format(path, iteration))
 
 
-def start_from(algorithm, network, kl_factor, extra_log_std=0.0):
+def start_from(algorithm, network, kl_factor, extra_log_std=0.0, extra_turn_log_std=None):
     """
     A new training that starts with the weights of a trained network, for the policy and the value, and with
-    its KL factor. The optimiser and the iterations start new. 'extra_log_std' makes the actions more random.
+    its KL factor. The optimiser and the iterations start new. 'extra_log_std' makes the actions more random,
+    and 'extra_turn_log_std' only the steering in left and in right turns.
     """
     learner = algorithm.learner_group._learner
     module = learner.module[DEFAULT_POLICY_ID].unwrapped()
     module.load_with_new_inputs(network)
     module.raise_randomness(extra_log_std)
+    if extra_turn_log_std:
+        module.raise_turn_randomness(extra_turn_log_std)
     learner.curr_kl_coeffs_per_module[DEFAULT_POLICY_ID].data.fill_(kl_factor)
     algorithm.env_runner_group.sync_weights(from_worker_or_learner_group=algorithm.learner_group, inference_only=True)
-    print("Starts with a trained network. KL factor: {:.3f}, added to the log std: {:.3f}".format(
-        kl_factor, extra_log_std), flush=True)
+    print("Starts with a trained network. KL factor: {:.3f}, added to the log std: {:.3f}, of the steering in turns: {}".format(
+        kl_factor, extra_log_std, extra_turn_log_std or 0), flush=True)
 
 
 def tell_rounds(algorithm):

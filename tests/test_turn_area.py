@@ -1065,6 +1065,19 @@ class TestWholeNetwork(unittest.TestCase):
         for name, value in new.state_dict().items():
             self.assertTrue(torch.equal(value, again.state_dict()[name]), name)
 
+    def test_turn_randomness(self):
+        """Only the steering in turns becomes more random, and the car steers the same"""
+        _, old, new, obs = self.make_with_line()
+        new.raise_turn_randomness([0.6, 0.95])
+        with torch.no_grad():
+            added = new._forward({"obs": obs})["action_dist_inputs"] - old._forward({"obs": obs})["action_dist_inputs"]
+        expected = torch.zeros_like(added)
+        for row, case in enumerate(self.CASES):
+            if not obs["lane_change"][row].any():
+                expected[row, 3] = {"left": 0.6, "right": 0.95}.get(COMMANDS[obs["command"][row].argmax()], 0.0)
+        self.assertEqual(int((expected > 0).sum()), 2)
+        self.assertTrue(torch.allclose(added, expected, atol=1e-5))
+
     def test_renews_once(self):
         """A training that goes on does not start them again"""
         _, new, obs = self.make()

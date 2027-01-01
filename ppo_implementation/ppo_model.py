@@ -699,6 +699,14 @@ class PPOModel(TorchRLModule, InferenceOnlyAPI, ValueFunctionAPI):
             for output in (layer for layer in outputs if layer.bias.requires_grad):
                 output.bias[self.action_space.shape[0]:] += extra_log_std
 
+    def raise_turn_randomness(self, extra_log_std):
+        """As raise_randomness(), but only for the steering in turns: one number for left and one for right"""
+        if not self.policy_net.has_all_layers:
+            raise ValueError("'extra_turn_log_std' needs 'signal_layers'")
+        with torch.no_grad():
+            for side, extra in zip(("left", "right"), extra_log_std):
+                self.policy_net.outputs[ALL_LAYERS.index(side)].bias[self.action_space.shape[0] + 1] += extra
+
     def get_non_inference_attributes(self):
         return ["value_net"]
 

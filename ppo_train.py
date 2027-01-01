@@ -32,7 +32,8 @@ def run(args):
             start = {
                 "network": load_network(args.start_from, args.settings),
                 "kl_factor": get_kl_factor(args.start_from),
-                "extra_log_std": args.settings.get("start_from", {}).get("extra_log_std", 0.0)}
+                "extra_log_std": args.settings.get("start_from", {}).get("extra_log_std", 0.0),
+                "extra_turn_log_std": args.settings.get("start_from", {}).get("extra_turn_log_std")}
 
         if not args.auto:
             ray.init(**args.settings.get("ray", {}))
