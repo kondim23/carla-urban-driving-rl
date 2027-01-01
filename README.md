@@ -165,7 +165,7 @@ The table above is the v2 reward. The settings `ppo_config_local_v4.yaml`, `v5` 
 | 1 | Drive in any lane, without other vehicles | `v18` | Trained |
 | 2 | Follow one lane between two junctions | `v25`, `v35` and `v36` | Trained |
 | 3 | Change to the next lane on a signal, and drive on in it | `v26` to `v41` | Trained. The network of `v38` is the current one for following a lane and changing it |
-| 4 | Turn at junctions from the right lane and into the right lane | `v42` to `v60` | In progress. `v59` trains the whole network for lane following, lane changes, left turns, right turns and straight on together. `v60` goes on from it with the sweeping steering wheel and has not been trained |
+| 4 | Turn at junctions from the right lane and into the right lane | `v42` to `v61` | In progress. `v59` trains the whole network for lane following, lane changes, left turns, right turns and straight on together, and its network is the current one. `v60` adds the sweeping steering wheel and `v61` starts farther from the line. Both are trained |
 
 All stages use green traffic lights and no other vehicles. A stage starts with `--start-from` and the checkpoint of an earlier one.
 
