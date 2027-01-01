@@ -8,13 +8,15 @@ With 'own_ways', half of the drives lead to the nearest lane of the new road and
 the navigator. The next turn tells which one, see ppo_navigator.py. The same turn is driven to both lanes.
 """
 
+import math
 import random
 
 import carla
 import numpy as np
 
 from ppo_implementation.ppo_lane_starts import LaneStarts
-from ppo_implementation.ppo_navigator import OTHER_SIDE, get_line_points, get_next_turns, go_to_junction, plan_straight, plan_turn
+from ppo_implementation.ppo_navigator import (OTHER_SIDE, get_line_points, get_next_turns, get_road, go_to_junction, plan_straight,
+                                              plan_turn, stays_on_lanes)
 
 BEFORE = 15  # m before the junction
 FIRST_PLACE = 0.5  # share of the way through the junction, see 'backward_rounds'
@@ -22,12 +24,13 @@ LAST_PLACE = 0.8  # share of the way through the junction, for the starts in the
 MAX_SIDE = 0.5  # m beside the line
 MAX_ANGLE = 5.0  # degrees
 SPEED = 10.0, 18.0  # km/h
+CAR_LENGTH = 3.8  # m, for the space of a wide start
 
 
 class TurnDrives:
     def __init__(self, map_, test_junctions=(), later_share=0.5, command_before=5, own_ways=False,
                  blocked_ways=(), sides=("left", "right"), backward_rounds=None, meters_before=(BEFORE, BEFORE),
-                 only_lane=None, nearest_shares=None):
+                 only_lane=None, nearest_shares=None, wide_starts=None):
         """
         'test_junctions': their turns are not for the training. 'later_share': of the drives that start between
         'command_before' meters before the junction and LAST_PLACE. 'blocked_ways': [road, lane] before the junction, where
@@ -40,6 +43,8 @@ class TurnDrives:
         'nearest_shares': for example {"left": 0.67}, with 'own_ways': the share of the drives to this side that lead to
         the nearest lane. Without it, every second one
         'only_lane': "nearest" or "farthest", with 'own_ways': all drives lead to this lane where the turn has both
+        'wide_starts': the largest distance to the line (m) and angle to it (degrees) at the start, for example [1.0, 10.0].
+        The whole car is on the lanes of the junction or of the own roads. Without it, MAX_SIDE and MAX_ANGLE
         """
         self.later_share = later_share
         self.meters_before = meters_before
@@ -52,6 +57,10 @@ class TurnDrives:
         if self.nearest_shares and not own_ways or not all(
                 side in OTHER_SIDE and 0 <= share <= 1 for side, share in self.nearest_shares.items()):
             raise ValueError("Wrong 'nearest_shares': {}".format(nearest_shares))
+        if wide_starts is not None and not (len(wide_starts) == 2 and 0 < wide_starts[0] <= 1.5 and 0 < wide_starts[1] <= 20):
+            raise ValueError("Wrong 'wide_starts': {}".format(wide_starts))
+        self.wide_starts = wide_starts
+        self.lane_map = map_
         self.command_before = command_before
         names = ["left", "right"] + ["straight"] * ("straight" in sides)
         self.turns = {side: [] for side in names}
@@ -140,6 +149,21 @@ class TurnDrives:
             names = [name for name in names if name != OTHER_SIDE[turn.side]] or ["straight"]
         next_turn = next_turn or choose(names)
         return plan_turn(turn.before, turn.side, next_turn, is_near=next_turn != "far")
+
+    def get_wide_start(self, turn, place):
+        """A start up to 'wide_starts' beside the line and turned, each value equally often. None if the car does not fit there"""
+        exact = TurnDrives.get_start(turn, place, exact=True)
+        side, angle = (random.uniform(-size, size) for size in self.wide_starts)
+        right = exact.get_right_vector()
+        start = carla.Transform(
+            exact.location + carla.Location(right.x * side, right.y * side, 0.0),
+            carla.Rotation(exact.rotation.pitch, exact.rotation.yaw + angle, exact.rotation.roll))
+        yaw = math.radians(start.rotation.yaw)
+        car = np.array([start.location.x, start.location.y]) + np.linspace(
+            -CAR_LENGTH / 2, CAR_LENGTH / 2, 5)[:, None] * [math.cos(yaw), math.sin(yaw)]
+        roads = {get_road(point) for point in get_line_points(turn, BEFORE + 3, 1) if not point.is_junction}
+        fits = stays_on_lanes(self.lane_map, car, start.location.z, turn.way[0].get_junction().id, roads)
+        return start if fits else None
 
     @staticmethod
     def get_start(turn, place, exact=False):

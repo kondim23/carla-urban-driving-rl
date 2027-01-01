@@ -17,10 +17,12 @@ from rllib_integration.helper import join_dicts
 from rllib_integration.dynamic_weather import Weather
 from ppo_implementation.ppo_lane_change import FARTHEST_START, FIRST_NEAREST_START, FIRST_SIGNAL, ROOM, SignalStarts
 from ppo_implementation.ppo_lane_starts import EDGE_SPEED, LaneStarts
-from ppo_implementation.ppo_turn_drives import SPEED as TURN_SPEED, TurnDrives
+from ppo_implementation.ppo_navigator import HALF_CAR
+from ppo_implementation.ppo_turn_drives import CAR_LENGTH, SPEED as TURN_SPEED, TurnDrives
 from ppo_implementation.ppo_turn_starts import TurnStarts
 
 IS_WINDOWS = os.name == "nt"
+KERB_HEIGHT = 0.1  # m
 
 BASE_CORE_CONFIG = {
     "host": "localhost",  # Client host
@@ -401,7 +403,7 @@ class CarlaCore:
             if choice is None:
                 continue  # no turns to this side
             turn, place = choice
-            start = self.turn_drives.get_start(turn, place)
+            start = self.get_turn_start(turn, place)
             hero = self.world.try_spawn_actor(self.hero_blueprints, start)
             if hero is not None:
                 hero.set_target_velocity(random.uniform(*TURN_SPEED) / 3.6 * start.get_forward_vector())
@@ -410,6 +412,27 @@ class CarlaCore:
                 print("Hero spawned! Turn: {}, {:.0f} m from the junction".format(turn.side, place))
                 return hero
         return None
+
+    def get_turn_start(self, turn, place):
+        """With 'wide_starts' one of them, if the car fits there. Else a start near the line"""
+        if self.turn_drives.wide_starts is not None:
+            for _ in range(30):
+                start = self.turn_drives.get_wide_start(turn, place)
+                if start is not None and self.has_level_ground(start):
+                    return start
+            print("No space for a wide start")
+        return self.turn_drives.get_start(turn, place)
+
+    def has_level_ground(self, transform):
+        """Whether the ground under the corners of the car is as high as the road of the map: no kerb and no traffic island"""
+        forward, right = transform.get_forward_vector(), transform.get_right_vector()
+        for along, side in ((a, b) for a in (-CAR_LENGTH / 2, CAR_LENGTH / 2) for b in (-HALF_CAR, HALF_CAR)):
+            corner = transform.location + carla.Location(
+                forward.x * along + right.x * side, forward.y * along + right.y * side, 1.0)
+            ground = self.world.ground_projection(corner, 5.0)
+            if ground is None or abs(ground.location.z - self.map.get_waypoint(corner).transform.location.z) > KERB_HEIGHT:
+                return False
+        return True
 
     def spawn_at_edge(self):
         """A start near the line of its lane, as after a lane change, left and right in turns. None without space"""

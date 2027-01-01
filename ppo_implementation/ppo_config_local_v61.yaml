@@ -1,0 +1,15 @@
+# Local settings for the fourth stage, all together, with more varied starts at junctions: a drive starts up to 1 m beside the
+# line and turned up to 10 degrees, on the road before the junction or in the turn. The car has to steer back to the line, and
+# the line exercise sees many places and angles. The wheel follows each decision without the running average, only with its
+# top speed. The shares of the drives, the reward and the network are the ones of ppo_config_local_v60.yaml.
+# Start it from a network of ppo_config_local_v59.yaml with --start-from
+base: "ppo_config_local_v60.yaml"
+
+env_config:
+  experiment:
+    hero:
+      random_start:
+        turn_drives:
+          wide_starts: [1.0, 10.0]  # m and degrees
+    others:
+      wheel_trend: 1.0  # without the average

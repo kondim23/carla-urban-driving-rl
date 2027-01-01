@@ -46,6 +46,7 @@ NO_EYES = load("ppo_config_local_v57.yaml")
 RIGHT_PUSH = load("ppo_config_local_v58.yaml")
 WHOLE = load("ppo_config_local_v59.yaml")
 SWEEP = load("ppo_config_local_v60.yaml")
+WIDE = load("ppo_config_local_v61.yaml")
 WHEEL = copy.deepcopy(WHOLE)
 WHEEL["env_config"]["experiment"]["others"].update(wheel_input=True, wheel_speed=1.5)
 TURNS = copy.deepcopy(LEFT)
@@ -254,6 +255,67 @@ class TestTurnDrives(unittest.TestCase):
                 self.make(**wrong)
         experiment = PPOExperiment(SWEEP["env_config"]["experiment"])
         self.assertEqual((experiment.wheel_trend, experiment.wheel_speed, experiment.wheel_play), (0.5, 1.5, 0.0))
+
+    def test_wide_starts(self):
+        """v61: only the starts and the average of the steering are different. Each distance and angle comes equally often, and the car is on its lanes"""
+        new = copy.deepcopy(WIDE)
+        sizes = new["env_config"]["experiment"]["hero"]["random_start"]["turn_drives"].pop("wide_starts")
+        others = new["env_config"]["experiment"]["others"]
+        self.assertEqual((others["wheel_trend"], others["wheel_speed"]), (1.0, 1.5))
+        others["wheel_trend"] = 0.5
+        self.assertEqual(new, SWEEP)
+        experiment = PPOExperiment(WIDE["env_config"]["experiment"])
+        for steer in (0.2, -0.1, 0.3):
+            self.assertAlmostEqual(experiment.get_calm_steering(steer), steer)
+        self.assertIsNone(self.make()[0].wide_starts)  # off by default
+        drives, _ = self.make(wide_starts=sizes)
+        turn = drives.turns["left"][0]
+        with mock.patch("ppo_implementation.ppo_turn_drives.stays_on_lanes", return_value=True) as fits:
+            for place in (-15, -5, 0, 10):
+                exact = TurnDrives.get_start(turn, place, exact=True)
+                right, beside, angles = exact.get_right_vector(), [], []
+                for _ in range(1000):
+                    start = drives.get_wide_start(turn, place)
+                    way = start.location - exact.location
+                    beside.append(way.x * right.x + way.y * right.y)
+                    angles.append(start.rotation.yaw - exact.rotation.yaw)
+                    self.assertAlmostEqual(math.hypot(way.x, way.y), abs(beside[-1]), places=3)
+                for values, size in ((beside, sizes[0]), (angles, sizes[1])):
+                    self.assertLessEqual(np.abs(values).max(), size + 0.001)
+                    self.assertGreater(np.abs(values).max(), 0.95 * size)
+                    self.assertAlmostEqual(np.abs(values).mean(), size / 2, delta=0.06 * size)
+                self.assertLess(abs(np.corrcoef(beside, angles)[0, 1]), 0.15)
+            car = fits.call_args[0][1]
+            self.assertAlmostEqual(np.linalg.norm(car[-1] - car[0]), 3.8, places=3)
+            fits.return_value = False
+            self.assertIsNone(drives.get_wide_start(turn, 0))
+        for wrong in ([1.0], [0, 10], [2.0, 10.0], [1.0, 45.0]):
+            with self.assertRaises(ValueError):
+                self.make(wide_starts=wrong)
+
+    def test_wide_start_without_space(self):
+        """A place with a kerb or beside the lanes is tried again, and the start is near the line if there is none"""
+        near, wide = object(), object()
+        drives = SimpleNamespace(wide_starts=None, get_start=lambda turn, place: near, get_wide_start=lambda turn, place: next(tries))
+        core = SimpleNamespace(turn_drives=drives, has_level_ground=lambda start: next(level))
+        self.assertIs(CarlaCore.get_turn_start(core, "turn", 0), near)
+        drives.wide_starts = [1.0, 10.0]
+        tries, level = iter([None, wide, wide]), iter([False, True])
+        self.assertIs(CarlaCore.get_turn_start(core, "turn", 0), wide)
+        self.assertEqual((list(tries), list(level)), ([], []))
+        tries, level = iter([wide] * 30), iter([False] * 30)
+        self.assertIs(CarlaCore.get_turn_start(core, "turn", 0), near)
+
+    def test_level_ground(self):
+        """One corner of the car on a kerb of 0.15 m is enough to refuse the place"""
+        for kerb, expected in ((None, True), (0.8, False), (1.5, True)):  # m to the right of the car
+            def project(place, distance):
+                return SimpleNamespace(location=carla.Location(place.x, place.y, 0.15 if kerb and place.y > kerb else 0.0))
+            core = SimpleNamespace(world=SimpleNamespace(ground_projection=project), map=SimpleNamespace(
+                get_waypoint=lambda place: SimpleNamespace(transform=carla.Transform(carla.Location(place.x, place.y, 0.0)))))
+            self.assertEqual(CarlaCore.has_level_ground(core, carla.Transform(carla.Location(z=0.5))), expected)
+        core.world.ground_projection = lambda place, distance: None
+        self.assertFalse(CarlaCore.has_level_ground(core, carla.Transform()))
 
     def test_all_before(self):
         """v44: no drive starts in the turn, and the way to the junction is 10 to 15 m long"""
